@@ -68,11 +68,12 @@ function seededShuffle(items, seedStr) {
   return arr;
 }
 
-function isDayUnlocked(dayNumber, settings, isPreview = false) {
-  if (isPreview || settings.unlockMode !== "december") return true;
+function isDayUnlocked(dayObj, settings, isPreview = false) {
+  if (isPreview) return true;
+  if (dayObj?.locked) return false;
+  if ((settings.unlockMode || "december") !== "december") return true;
   const now = new Date();
-  if (now.getMonth() === 11) return now.getDate() >= dayNumber;
-  return false;
+  return now.getMonth() === 11 && now.getDate() >= dayObj.day_number;
 }
 
 export async function mountPublicViewer({
@@ -367,8 +368,8 @@ export async function mountPublicViewer({
     }" id="doors-grid">
             ${orderedDays
               .map((d, idx) => {
-                const unlocked = isDayUnlocked(d.day_number, s, isPreview);
-                const opened = Boolean(d.opened_at);
+                const unlocked = isDayUnlocked(d, s, isPreview);
+                const opened = unlocked && Boolean(d.opened_at);
                 return `
                 <div class="door-scene ${opened ? "opened" : ""}" data-day="${d.day_number}" style="--idx:${idx}">
                   <div class="door-card tilt-glass-card">
@@ -383,14 +384,16 @@ export async function mountPublicViewer({
                           ? `<img class="door-cover-img" src="${escapeHtml(d.door.coverImage)}" alt="" />`
                           : ""
                       }
-                      ${!unlocked ? `<span class="door-lock-tag" title="Bloqueado hasta su día">🔒</span>` : ""}
+                      ${!unlocked ? `<span class="door-lock-tag" title="Se abre el ${d.day_number} de diciembre">🔒 Dic ${d.day_number}</span>` : ""}
                       <div class="door-num">${d.day_number}</div>
                       ${
                         s.doorStyle === "wax-seal"
                           ? `<div class="door-wax-badge">${escapeHtml(s.doorInitials || "♥")}</div>`
                           : `<div style="font-size:1.28rem; margin-top:5px">${escapeHtml(d.door?.icon || "✨")}</div>`
                       }
-                      <div class="door-sub">${escapeHtml(d.door?.subtitle || "Toca para abrir")}</div>
+                      <div class="door-sub">${escapeHtml(
+                        unlocked ? d.door?.subtitle || "Toca para abrir" : `Disponible el ${d.day_number} dic`
+                      )}</div>
                     </div>
                   </div>
                 </div>
@@ -478,11 +481,15 @@ export async function mountPublicViewer({
         const dayObj = days.find((d) => d.day_number === num);
         if (!dayObj) return;
 
-        if (!isDayUnlocked(num, s, isPreview)) {
+        if (!isDayUnlocked(dayObj, s, isPreview) || !dayObj.canvas) {
           scene.classList.remove("locked-shake");
           void scene.offsetWidth;
           scene.classList.add("locked-shake");
-          toast(s.lockedMessage || "¡Espera hasta este día para abrir tu sorpresa!");
+          const msg = (s.lockedMessage || "¡Espera hasta el {day} de diciembre para abrir esta sorpresa!").replace(
+            /\{day\}/g,
+            String(num)
+          );
+          toast(`🔒 ${msg}`);
           return;
         }
 

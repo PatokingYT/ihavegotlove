@@ -1595,8 +1595,8 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
         <div class="field">
           <label>Apertura por fecha</label>
           <select class="select" id="g-unlock-mode">
+            <option value="december" ${(s.unlockMode || "december") === "december" ? "selected" : ""}>Bloqueado por fecha real (1–24 de Diciembre)</option>
             <option value="all" ${s.unlockMode === "all" ? "selected" : ""}>Todos desbloqueados (Modo libre)</option>
-            <option value="december" ${s.unlockMode === "december" ? "selected" : ""}>Por fecha real (1–24 Dic)</option>
           </select>
         </div>
         <div class="field">

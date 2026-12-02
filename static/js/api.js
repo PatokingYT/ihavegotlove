@@ -25,6 +25,8 @@ async function request(url, options = {}) {
   return data;
 }
 
+const tzHeader = () => ({ "X-Timezone-Offset": String(new Date().getTimezoneOffset()) });
+
 export const api = {
   // Auth
   me: () => request("/api/auth/me"),
@@ -58,23 +60,23 @@ export const api = {
   // Public / Recipient view
   getPublicCalendar: (slug, pin = "") =>
     request(`/api/public/${encodeURIComponent(slug)}`, {
-      headers: pin ? { "X-Calendar-Pin": pin } : {},
+      headers: { ...tzHeader(), ...(pin ? { "X-Calendar-Pin": pin } : {}) },
     }),
   openPublicDay: (slug, dayNum, pin = "") =>
     request(`/api/public/${encodeURIComponent(slug)}/days/${dayNum}/open`, {
       method: "POST",
-      headers: pin ? { "X-Calendar-Pin": pin } : {},
+      headers: { ...tzHeader(), ...(pin ? { "X-Calendar-Pin": pin } : {}) },
     }),
   reactPublicDay: (slug, dayNum, payload, pin = "") =>
     request(`/api/public/${encodeURIComponent(slug)}/days/${dayNum}/react`, {
       method: "POST",
-      headers: pin ? { "X-Calendar-Pin": pin } : {},
+      headers: { ...tzHeader(), ...(pin ? { "X-Calendar-Pin": pin } : {}) },
       body: payload,
     }),
   redeemPublicCoupon: (slug, dayNum, couponId, pin = "") =>
     request(`/api/public/${encodeURIComponent(slug)}/days/${dayNum}/redeem`, {
       method: "POST",
-      headers: pin ? { "X-Calendar-Pin": pin } : {},
+      headers: { ...tzHeader(), ...(pin ? { "X-Calendar-Pin": pin } : {}) },
       body: { couponId },
     }),
 };

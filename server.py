@@ -12,6 +12,7 @@ import re
 import secrets
 import sqlite3
 import time
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -229,8 +230,8 @@ def default_calendar_settings(title: str, recipient: str, sender: str) -> Dict[s
         "shuffleDoors": False,
         "effectType": "snow",
         "effectIntensity": 45,
-        "unlockMode": "all",  # "all" or "december"
-        "lockedMessage": "¡Sin hacer trampa, mi amor! Esta sorpresa aún está descansando hasta su día especial.",
+        "unlockMode": "december",  # "december" (strict date-lock) or "all"
+        "lockedMessage": "¡Sin hacer trampa, mi amor! Esta sorpresa se desbloquea el {day} de diciembre.",
         "bgMusicUrl": "",
         "bgMusicTitle": "",
         "pinEnabled": True,
@@ -1163,6 +1164,21 @@ def check_public_pin(request: web.Request, settings: Dict[str, Any]) -> bool:
     return hmac.compare_digest(provided_pin, stored_pin)
 
 
+def is_day_unlocked_server(day_number: int, settings: Dict[str, Any], request: web.Request) -> bool:
+    if settings.get("unlockMode", "december") != "december":
+        return True
+    # Use client's timezone offset (minutes west of UTC, clamped to valid range) if provided, else UTC-5
+    tz_offset_min = 300
+    raw_tz = request.headers.get("X-Timezone-Offset")
+    if raw_tz is not None:
+        try:
+            tz_offset_min = max(-840, min(840, int(raw_tz)))
+        except ValueError:
+            pass
+    local_now = datetime.now(timezone.utc) - timedelta(minutes=tz_offset_min)
+    return local_now.month == 12 and local_now.day >= day_number
+
+
 async def api_public_calendar(request: web.Request) -> web.Response:
     slug = request.match_info["slug"]
 
@@ -1200,17 +1216,20 @@ async def api_public_calendar(request: web.Request) -> web.Response:
             (cal["id"], total_days),
         ).fetchall()
 
-        days = [
-            {
-                "day_number": r["day_number"],
-                "door": json.loads(r["door_json"]),
-                "canvas": json.loads(r["canvas_json"]),
-                "opened_at": r["opened_at"],
-                "reaction": json.loads(r["reaction_json"]) if r["reaction_json"] else None,
-                "redeemed_coupons": json.loads(r["redeemed_coupons_json"] or "[]"),
-            }
-            for r in days_rows
-        ]
+        days = []
+        for r in days_rows:
+            unlocked = is_day_unlocked_server(r["day_number"], settings, request)
+            days.append(
+                {
+                    "day_number": r["day_number"],
+                    "door": json.loads(r["door_json"]),
+                    "canvas": json.loads(r["canvas_json"]) if unlocked else None,
+                    "locked": not unlocked,
+                    "opened_at": r["opened_at"] if unlocked else None,
+                    "reaction": json.loads(r["reaction_json"]) if (unlocked and r["reaction_json"]) else None,
+                    "redeemed_coupons": json.loads(r["redeemed_coupons_json"] or "[]") if unlocked else [],
+                }
+            )
 
         return web.json_response(
             {
@@ -1238,8 +1257,14 @@ async def api_public_open_day(request: web.Request) -> web.Response:
         cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
-        if not check_public_pin(request, json.loads(cal["settings_json"])):
+        settings = json.loads(cal["settings_json"])
+        if not check_public_pin(request, settings):
             return web.json_response({"error": "Contraseña requerida."}, status=403)
+        if not is_day_unlocked_server(day_number, settings, request):
+            return web.json_response(
+                {"error": f"Esta sorpresa se desbloquea el {day_number} de diciembre."},
+                status=403,
+            )
         conn.execute(
             """
             UPDATE days
@@ -1271,8 +1296,14 @@ async def api_public_react_day(request: web.Request) -> web.Response:
         cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
-        if not check_public_pin(request, json.loads(cal["settings_json"])):
+        settings = json.loads(cal["settings_json"])
+        if not check_public_pin(request, settings):
             return web.json_response({"error": "Contraseña requerida."}, status=403)
+        if not is_day_unlocked_server(day_number, settings, request):
+            return web.json_response(
+                {"error": f"Esta sorpresa se desbloquea el {day_number} de diciembre."},
+                status=403,
+            )
         conn.execute(
             "UPDATE days SET reaction_json = ? WHERE calendar_id = ? AND day_number = ?",
             (json.dumps(reaction), cal["id"], day_number),
@@ -1300,8 +1331,14 @@ async def api_public_redeem_coupon(request: web.Request) -> web.Response:
         cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
-        if not check_public_pin(request, json.loads(cal["settings_json"])):
+        settings = json.loads(cal["settings_json"])
+        if not check_public_pin(request, settings):
             return web.json_response({"error": "Contraseña requerida."}, status=403)
+        if not is_day_unlocked_server(day_number, settings, request):
+            return web.json_response(
+                {"error": f"Esta sorpresa se desbloquea el {day_number} de diciembre."},
+                status=403,
+            )
         row = conn.execute(
             "SELECT redeemed_coupons_json FROM days WHERE calendar_id = ? AND day_number = ?",
             (cal["id"], day_number),
