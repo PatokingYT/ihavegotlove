@@ -10,13 +10,14 @@ import mimetypes
 import os
 import re
 import secrets
-import sqlite3
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from aiohttp import web
+
+from db import DBConnection, USE_POSTGRES, init_schema, is_unique_violation, open_db
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -45,78 +46,15 @@ mimetypes.add_type("image/webp", ".webp")
 
 
 # ---------------------------------------------------------------------------
-# Database Helpers
+# Database Helpers (Dual PostgreSQL / SQLite via db.py)
 # ---------------------------------------------------------------------------
 
-def get_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+def get_db() -> DBConnection:
+    return open_db(DB_PATH)
 
 
 def init_db() -> None:
-    conn = get_db()
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-            display_name TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            salt TEXT NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS sessions (
-            token TEXT PRIMARY KEY,
-            user_id INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS calendars (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            slug TEXT NOT NULL UNIQUE,
-            title TEXT NOT NULL,
-            settings_json TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS days (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            calendar_id INTEGER NOT NULL,
-            day_number INTEGER NOT NULL,
-            door_json TEXT NOT NULL,
-            canvas_json TEXT NOT NULL,
-            opened_at INTEGER,
-            reaction_json TEXT,
-            redeemed_coupons_json TEXT NOT NULL DEFAULT '[]',
-            updated_at INTEGER NOT NULL,
-            UNIQUE (calendar_id, day_number),
-            FOREIGN KEY (calendar_id) REFERENCES calendars(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS media_files (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            calendar_id INTEGER,
-            filename TEXT NOT NULL UNIQUE,
-            original_name TEXT NOT NULL,
-            mime_type TEXT NOT NULL,
-            media_kind TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            created_at INTEGER NOT NULL,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY (calendar_id) REFERENCES calendars(id) ON DELETE SET NULL
-        );
-        """
-    )
-    conn.commit()
-    conn.close()
+    init_schema(DB_PATH)
 
 
 # ---------------------------------------------------------------------------
@@ -451,7 +389,7 @@ def make_starter_day(day_number: int, recipient: str, sender: str) -> tuple[Dict
 
 
 def ensure_days_for_calendar(
-    conn: sqlite3.Connection,
+    conn: DBConnection,
     calendar_id: int,
     total_days: int,
     recipient: str,
@@ -507,25 +445,26 @@ async def api_register(request: web.Request) -> web.Response:
     now = int(time.time())
     conn = get_db()
     try:
-        cur = conn.execute(
+        user_id = conn.insert_returning_id(
             """
             INSERT INTO users (username, display_name, password_hash, salt, created_at)
             VALUES (?, ?, ?, ?, ?)
             """,
             (username, display_name, pw_hash, salt, now),
         )
-        user_id = cur.lastrowid
         token = secrets.token_urlsafe(32)
         conn.execute(
             "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
             (token, user_id, now + SESSION_TTL),
         )
         conn.commit()
-    except sqlite3.IntegrityError:
-        return web.json_response(
-            {"error": "Ese nombre de usuario ya está en uso. Prueba con otro."},
-            status=409,
-        )
+    except Exception as exc:
+        if is_unique_violation(exc):
+            return web.json_response(
+                {"error": "Ese nombre de usuario ya está en uso. Prueba con otro."},
+                status=409,
+            )
+        raise
     finally:
         conn.close()
 
@@ -562,7 +501,7 @@ async def api_login(request: web.Request) -> web.Response:
     conn = get_db()
     try:
         row = conn.execute(
-            "SELECT * FROM users WHERE username = ?", (username,)
+            "SELECT * FROM users WHERE LOWER(username) = LOWER(?)", (username,)
         ).fetchone()
         if not row or not verify_password(password, row["password_hash"], row["salt"]):
             return web.json_response(
@@ -689,14 +628,13 @@ async def api_create_calendar(request: web.Request) -> web.Response:
 
     conn = get_db()
     try:
-        cur = conn.execute(
+        cal_id = conn.insert_returning_id(
             """
             INSERT INTO calendars (user_id, slug, title, settings_json, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (user["id"], slug, title, json.dumps(settings), now, now),
         )
-        cal_id = cur.lastrowid
         ensure_days_for_calendar(conn, cal_id, total_days, recipient, sender)
         conn.commit()
     finally:
@@ -1009,17 +947,17 @@ async def api_upload_media(request: web.Request) -> web.Response:
 
     media_kind = custom_kind if custom_kind in {"image", "audio", "video", "voice"} else infer_media_kind(mime_type, ext)
     now = int(time.time())
+    blob_bytes = dest_path.read_bytes() if USE_POSTGRES else None
 
     conn = get_db()
     try:
-        cur = conn.execute(
+        media_id = conn.insert_returning_id(
             """
-            INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, data_blob, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (user["id"], calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, now),
+            (user["id"], calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, blob_bytes, now),
         )
-        media_id = cur.lastrowid
         conn.commit()
     finally:
         conn.close()
@@ -1095,7 +1033,22 @@ async def api_delete_media(request: web.Request) -> web.Response:
 async def serve_upload(request: web.Request) -> web.StreamResponse:
     filename = Path(request.match_info["filename"]).name
     file_path = (UPLOADS_DIR / filename).resolve()
-    if not str(file_path).startswith(str(UPLOADS_DIR.resolve())) or not file_path.is_file():
+    if not str(file_path).startswith(str(UPLOADS_DIR.resolve())):
+        raise web.HTTPNotFound()
+
+    # If local disk was wiped (e.g. Render redeploy), restore file transparently from PostgreSQL BYTEA
+    if not file_path.is_file():
+        conn = get_db()
+        try:
+            row = conn.execute(
+                "SELECT data_blob FROM media_files WHERE filename = ?", (filename,)
+            ).fetchone()
+            if row and row["data_blob"]:
+                file_path.write_bytes(bytes(row["data_blob"]))
+        finally:
+            conn.close()
+
+    if not file_path.is_file():
         raise web.HTTPNotFound()
 
     file_size = file_path.stat().st_size
@@ -1360,7 +1313,9 @@ async def api_public_redeem_coupon(request: web.Request) -> web.Response:
 
 
 async def api_health(request: web.Request) -> web.Response:
-    return web.json_response({"status": "ok", "app": "ihavegotlove"})
+    return web.json_response(
+        {"status": "ok", "app": "ihavegotlove", "datastore": "postgresql" if USE_POSTGRES else "sqlite"}
+    )
 
 
 # ---------------------------------------------------------------------------
