@@ -1,0 +1,1384 @@
+"""
+Lumina Adviento — Full-Stack Customizable Romantic Advent Calendar Server
+Backend built with aiohttp + SQLite3 + secure PBKDF2 authentication + Range-enabled media streaming.
+"""
+
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import re
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from aiohttp import web
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE_DIR / "data"))).resolve()
+UPLOADS_DIR = DATA_DIR / "uploads"
+DB_PATH = DATA_DIR / "advent.db"
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+SESSION_COOKIE = "lumina_session"
+SESSION_TTL = 60 * 60 * 24 * 30  # 30 days
+MAX_UPLOAD_BYTES = 60 * 1024 * 1024  # 60 MB
+
+ALLOWED_MIME_PREFIXES = ("image/", "audio/", "video/")
+ALLOWED_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".avif",
+    ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".webm", ".opus",
+    ".mp4", ".mov", ".m4v",
+}
+
+mimetypes.add_type("audio/mp4", ".m4a")
+mimetypes.add_type("audio/webm", ".webm")
+mimetypes.add_type("audio/ogg", ".ogg")
+mimetypes.add_type("image/webp", ".webp")
+
+
+# ---------------------------------------------------------------------------
+# Database Helpers
+# ---------------------------------------------------------------------------
+
+def get_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_db() -> None:
+    conn = get_db()
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            salt TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS calendars (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            slug TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            settings_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS days (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            calendar_id INTEGER NOT NULL,
+            day_number INTEGER NOT NULL,
+            door_json TEXT NOT NULL,
+            canvas_json TEXT NOT NULL,
+            opened_at INTEGER,
+            reaction_json TEXT,
+            redeemed_coupons_json TEXT NOT NULL DEFAULT '[]',
+            updated_at INTEGER NOT NULL,
+            UNIQUE (calendar_id, day_number),
+            FOREIGN KEY (calendar_id) REFERENCES calendars(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS media_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            calendar_id INTEGER,
+            filename TEXT NOT NULL UNIQUE,
+            original_name TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            media_kind TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (calendar_id) REFERENCES calendars(id) ON DELETE SET NULL
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Auth & Security Helpers
+# ---------------------------------------------------------------------------
+
+def hash_password(password: str, salt: Optional[str] = None) -> tuple[str, str]:
+    if salt is None:
+        salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt.encode("utf-8"),
+        200_000,
+    )
+    return dk.hex(), salt
+
+
+def verify_password(password: str, stored_hash: str, salt: str) -> bool:
+    computed, _ = hash_password(password, salt)
+    return hmac.compare_digest(computed, stored_hash)
+
+
+def slugify(text: str) -> str:
+    clean = re.sub(r"[^a-zA-Z0-9]+", "-", text.lower()).strip("-")
+    clean = clean[:32] or "mi-calendario"
+    suffix = secrets.token_hex(3)
+    return f"{clean}-{suffix}"
+
+
+def get_current_user(request: web.Request) -> Optional[Dict[str, Any]]:
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return None
+    now = int(time.time())
+    conn = get_db()
+    try:
+        row = conn.execute(
+            """
+            SELECT u.id, u.username, u.display_name, u.created_at
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token = ? AND s.expires_at > ?
+            """,
+            (token, now),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def require_user(request: web.Request) -> Dict[str, Any]:
+    user = get_current_user(request)
+    if not user:
+        raise web.HTTPUnauthorized(
+            text=json.dumps({"error": "Debes iniciar sesión para continuar."}),
+            content_type="application/json",
+        )
+    return user
+
+
+# ---------------------------------------------------------------------------
+# Default Calendar Factory
+# ---------------------------------------------------------------------------
+
+def default_calendar_settings(title: str, recipient: str, sender: str) -> Dict[str, Any]:
+    return {
+        "title": title,
+        "subtitle": f"24 días de recuerdos, música y detalles hechos especialmente para {recipient}",
+        "recipientName": recipient,
+        "senderName": sender,
+        "introEnabled": True,
+        "introBadge": "Un detalle especial para ti",
+        "introTitle": f"Para {recipient}",
+        "introText": (
+            "Preparé este pequeño rincón lleno de recuerdos, canciones que me recuerdan a ti, "
+            "notas de voz y sorpresas. Cada puerta guarda un pedacito de nuestra historia."
+        ),
+        "introPhrases": f"~Para {recipient}, con todo mi amor\n~24 días de recuerdos juntos\n~Toca para abrir nuestro mundo",
+        "introTypewriter": True,
+        "introButtonText": "Click para entrar",
+        "introBgImage": "",
+        "introBgVideo": "",
+        "themeId": "pure-alabaster",
+        "colors": {
+            "bgPrimary": "#fafafa",
+            "bgSecondary": "#f0f0f3",
+            "surface": "#ffffff",
+            "accent": "#111111",
+            "accentSecondary": "#e11d48",
+            "titleColor": "#0f0f12",
+            "textPrimary": "#18181b",
+            "textMuted": "#71717a",
+        },
+        "customBgImage": "",
+        "customBgVideo": "",
+        "bgBlur": 4,
+        "bgOverlayOpacity": 0.25,
+        "displayFont": "Playfair Display",
+        "bodyFont": "Plus Jakarta Sans",
+        "titleScale": 1.0,
+        "titleEffect": "glow",  # none | glow | shimmer | float
+        "cardTilt3D": True,
+        "cardGlassOpacity": 0.78,
+        "cardBlur": 18,
+        "cursorTrail": "sparkles",  # none | sparkles | hearts | snow
+        "doorStyle": "minimal",
+        "doorInitials": f"{(sender[:1] or 'T').upper()} & {(recipient[:1] or 'Y').upper()}",
+        "totalDays": 24,
+        "columns": 6,
+        "shuffleDoors": False,
+        "effectType": "snow",
+        "effectIntensity": 45,
+        "unlockMode": "all",  # "all" or "december"
+        "lockedMessage": "¡Sin hacer trampa, mi amor! Esta sorpresa aún está descansando hasta su día especial.",
+        "bgMusicUrl": "",
+        "bgMusicTitle": "",
+        "pinEnabled": True,
+        "pinCode": "teamo24",
+        "pinHint": "Una fecha o palabra especial nuestra",
+        "footerNote": f"Hecho con todo mi corazón por {sender}",
+    }
+
+
+def make_starter_day(day_number: int, recipient: str, sender: str) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    door_icons = [
+        "💌", "🎵", "📸", "✨", "🌙", "🌹", "🎙️", "🎁",
+        "☕", "🎞️", "💫", "🎟️", "🕯️", "🎶", "🍫", "❄️",
+        "🥂", "📖", "🌟", "💐", "🧸", "🎧", "🔥", "👑",
+    ]
+    door = {
+        "label": f"Día {day_number}",
+        "subtitle": "Toca para abrir" if day_number > 1 else "Empieza aquí",
+        "icon": door_icons[(day_number - 1) % len(door_icons)],
+        "coverImage": "",
+        "accentColor": "",
+    }
+
+    if day_number == 1:
+        canvas = {
+            "width": 760,
+            "height": 560,
+            "bgType": "gradient",
+            "bgColor": "#ffffff",
+            "bgGradient": "linear-gradient(145deg, #ffffff 0%, #f6f5f9 60%, #fdf2f6 100%)",
+            "bgImage": "",
+            "pattern": "dots",
+            "elements": [
+                {
+                    "id": f"el-d1-badge",
+                    "type": "text",
+                    "x": 220,
+                    "y": 38,
+                    "w": 320,
+                    "h": 40,
+                    "rotation": 0,
+                    "z": 2,
+                    "content": "✦ DÍA 1 · BIENVENIDA ✦",
+                    "fontFamily": "Inter",
+                    "fontSize": 13,
+                    "color": "#52525b",
+                    "bgColor": "#f4f4f5",
+                    "align": "center",
+                    "bold": True,
+                    "italic": False,
+                    "radius": 999,
+                    "opacity": 1,
+                },
+                {
+                    "id": f"el-d1-title",
+                    "type": "text",
+                    "x": 85,
+                    "y": 94,
+                    "w": 590,
+                    "h": 78,
+                    "rotation": 0,
+                    "z": 3,
+                    "content": f"¡Bienvenida, {recipient}!",
+                    "fontFamily": "Playfair Display",
+                    "fontSize": 44,
+                    "color": "#111111",
+                    "bgColor": "transparent",
+                    "align": "center",
+                    "bold": True,
+                    "italic": True,
+                    "radius": 0,
+                    "opacity": 1,
+                },
+                {
+                    "id": f"el-d1-note",
+                    "type": "text",
+                    "x": 96,
+                    "y": 192,
+                    "w": 568,
+                    "h": 176,
+                    "rotation": 0,
+                    "z": 4,
+                    "content": (
+                        "Este calendario es un pedacito de todo lo que siento por ti.\n\n"
+                        "Puedes editar este lienzo como en Canva: arrastra textos, cambia cualquier color, "
+                        "sube tus fotos favoritas, agrega canciones, graba notas de voz o crea cupones canjeables."
+                    ),
+                    "fontFamily": "Plus Jakarta Sans",
+                    "fontSize": 17,
+                    "color": "#3f3f46",
+                    "bgColor": "#ffffff",
+                    "align": "center",
+                    "bold": False,
+                    "italic": False,
+                    "radius": 18,
+                    "opacity": 1,
+                },
+                {
+                    "id": f"el-d1-coupon",
+                    "type": "coupon",
+                    "x": 165,
+                    "y": 400,
+                    "w": 430,
+                    "h": 115,
+                    "rotation": -1.2,
+                    "z": 5,
+                    "title": "Vale por una cita sorpresa",
+                    "description": "Canjeable cuando tú quieras · Con cena y postre incluidos",
+                    "code": "AMOR-01",
+                    "accent": "#f472b6",
+                    "bgColor": "#18181b",
+                    "opacity": 1,
+                },
+                {
+                    "id": f"el-d1-st1",
+                    "type": "sticker",
+                    "x": 635,
+                    "y": 65,
+                    "w": 68,
+                    "h": 68,
+                    "rotation": 14,
+                    "z": 6,
+                    "sticker": "✨",
+                    "opacity": 0.95,
+                },
+                {
+                    "id": f"el-d1-st2",
+                    "type": "sticker",
+                    "x": 58,
+                    "y": 415,
+                    "w": 68,
+                    "h": 68,
+                    "rotation": -12,
+                    "z": 7,
+                    "sticker": "🤍",
+                    "opacity": 0.95,
+                },
+            ],
+        }
+    else:
+        canvas = {
+            "width": 760,
+            "height": 560,
+            "bgType": "gradient",
+            "bgColor": "#ffffff",
+            "bgGradient": "linear-gradient(145deg, #ffffff 0%, #f5f5f7 100%)",
+            "bgImage": "",
+            "pattern": "dots",
+            "elements": [
+                {
+                    "id": f"el-d{day_number}-title",
+                    "type": "text",
+                    "x": 110,
+                    "y": 140,
+                    "w": 540,
+                    "h": 74,
+                    "rotation": 0,
+                    "z": 2,
+                    "content": f"Sorpresa del Día {day_number}",
+                    "fontFamily": "Playfair Display",
+                    "fontSize": 38,
+                    "color": "#111111",
+                    "bgColor": "transparent",
+                    "align": "center",
+                    "bold": True,
+                    "italic": False,
+                    "radius": 0,
+                    "opacity": 1,
+                },
+                {
+                    "id": f"el-d{day_number}-msg",
+                    "type": "text",
+                    "x": 135,
+                    "y": 236,
+                    "w": 490,
+                    "h": 140,
+                    "rotation": 0,
+                    "z": 3,
+                    "content": (
+                        f"Haz doble clic aquí para escribir tu mensaje del día {day_number}, "
+                        "o usa el panel izquierdo para añadir fotos, canciones, notas de voz y stickers."
+                    ),
+                    "fontFamily": "Plus Jakarta Sans",
+                    "fontSize": 17,
+                    "color": "#52525b",
+                    "bgColor": "#ffffff",
+                    "align": "center",
+                    "bold": False,
+                    "italic": False,
+                    "radius": 16,
+                    "opacity": 1,
+                },
+                {
+                    "id": f"el-d{day_number}-sign",
+                    "type": "text",
+                    "x": 230,
+                    "y": 416,
+                    "w": 300,
+                    "h": 54,
+                    "rotation": -2,
+                    "z": 4,
+                    "content": f"Con amor, {sender}",
+                    "fontFamily": "Dancing Script",
+                    "fontSize": 34,
+                    "color": "#e11d48",
+                    "bgColor": "transparent",
+                    "align": "center",
+                    "bold": False,
+                    "italic": False,
+                    "radius": 0,
+                    "opacity": 1,
+                },
+            ],
+        }
+
+    return door, canvas
+
+
+def ensure_days_for_calendar(
+    conn: sqlite3.Connection,
+    calendar_id: int,
+    total_days: int,
+    recipient: str,
+    sender: str,
+) -> None:
+    existing = {
+        row["day_number"]
+        for row in conn.execute(
+            "SELECT day_number FROM days WHERE calendar_id = ?", (calendar_id,)
+        ).fetchall()
+    }
+    now = int(time.time())
+    for num in range(1, total_days + 1):
+        if num not in existing:
+            door, canvas = make_starter_day(num, recipient, sender)
+            conn.execute(
+                """
+                INSERT INTO days (calendar_id, day_number, door_json, canvas_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (calendar_id, num, json.dumps(door), json.dumps(canvas), now),
+            )
+
+
+# ---------------------------------------------------------------------------
+# Auth API Routes
+# ---------------------------------------------------------------------------
+
+async def api_register(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    username = (data.get("username") or "").strip()
+    display_name = (data.get("displayName") or username).strip()
+    password = data.get("password") or ""
+
+    if not re.match(r"^[a-zA-Z0-9._-]{3,32}$", username):
+        return web.json_response(
+            {"error": "El usuario debe tener entre 3 y 32 caracteres (letras, números, . _ -)."},
+            status=400,
+        )
+    if len(password) < 6:
+        return web.json_response(
+            {"error": "La contraseña debe tener al menos 6 caracteres."},
+            status=400,
+        )
+    if len(display_name) < 1 or len(display_name) > 60:
+        return web.json_response({"error": "Nombre inválido."}, status=400)
+
+    pw_hash, salt = hash_password(password)
+    now = int(time.time())
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO users (username, display_name, password_hash, salt, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (username, display_name, pw_hash, salt, now),
+        )
+        user_id = cur.lastrowid
+        token = secrets.token_urlsafe(32)
+        conn.execute(
+            "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
+            (token, user_id, now + SESSION_TTL),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        return web.json_response(
+            {"error": "Ese nombre de usuario ya está en uso. Prueba con otro."},
+            status=409,
+        )
+    finally:
+        conn.close()
+
+    resp = web.json_response(
+        {
+            "user": {
+                "id": user_id,
+                "username": username,
+                "display_name": display_name,
+            }
+        },
+        status=201,
+    )
+    resp.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_TTL,
+        httponly=True,
+        samesite="Lax",
+        path="/",
+    )
+    return resp
+
+
+async def api_login(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    username = (data.get("username") or "").strip()
+    password = data.get("password") or ""
+
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT * FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        if not row or not verify_password(password, row["password_hash"], row["salt"]):
+            return web.json_response(
+                {"error": "Usuario o contraseña incorrectos."}, status=401
+            )
+
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        conn.execute(
+            "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
+            (token, row["id"], now + SESSION_TTL),
+        )
+        conn.commit()
+        user_payload = {
+            "id": row["id"],
+            "username": row["username"],
+            "display_name": row["display_name"],
+        }
+    finally:
+        conn.close()
+
+    resp = web.json_response({"user": user_payload})
+    resp.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_TTL,
+        httponly=True,
+        samesite="Lax",
+        path="/",
+    )
+    return resp
+
+
+async def api_logout(request: web.Request) -> web.Response:
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        conn = get_db()
+        try:
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            conn.commit()
+        finally:
+            conn.close()
+    resp = web.json_response({"ok": True})
+    resp.del_cookie(SESSION_COOKIE, path="/")
+    return resp
+
+
+async def api_me(request: web.Request) -> web.Response:
+    user = get_current_user(request)
+    return web.json_response({"user": user})
+
+
+# ---------------------------------------------------------------------------
+# Calendar CRUD Routes (Authenticated Creator)
+# ---------------------------------------------------------------------------
+
+async def api_list_calendars(request: web.Request) -> web.Response:
+    user = require_user(request)
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            """
+            SELECT c.id, c.slug, c.title, c.settings_json, c.created_at, c.updated_at,
+                   (SELECT COUNT(*) FROM days d WHERE d.calendar_id = c.id AND d.opened_at IS NOT NULL) AS opened_count,
+                   (SELECT COUNT(*) FROM days d WHERE d.calendar_id = c.id AND d.reaction_json IS NOT NULL) AS reactions_count
+            FROM calendars c
+            WHERE c.user_id = ?
+            ORDER BY c.updated_at DESC
+            """,
+            (user["id"],),
+        ).fetchall()
+        calendars = []
+        for r in rows:
+            settings = json.loads(r["settings_json"])
+            calendars.append(
+                {
+                    "id": r["id"],
+                    "slug": r["slug"],
+                    "title": r["title"],
+                    "settings": settings,
+                    "opened_count": r["opened_count"],
+                    "reactions_count": r["reactions_count"],
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                }
+            )
+        return web.json_response({"calendars": calendars})
+    finally:
+        conn.close()
+
+
+async def api_create_calendar(request: web.Request) -> web.Response:
+    user = require_user(request)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+
+    title = (data.get("title") or "Nuestro Calendario de Adviento").strip()[:100]
+    recipient = (data.get("recipientName") or "Mi Amor").strip()[:60]
+    sender = (data.get("senderName") or user["display_name"]).strip()[:60]
+    total_days = max(1, min(31, int(data.get("totalDays") or 24)))
+    theme_id = data.get("themeId") or "pure-alabaster"
+    pin_code = (data.get("pinCode") or "").strip()[:60]
+    pin_hint = (data.get("pinHint") or "Una palabra o fecha especial nuestra").strip()[:120]
+
+    if len(pin_code) < 3:
+        return web.json_response(
+            {"error": "Debes definir una contraseña de al menos 3 caracteres para el enlace."},
+            status=400,
+        )
+
+    settings = default_calendar_settings(title, recipient, sender)
+    settings["totalDays"] = total_days
+    settings["themeId"] = theme_id
+    settings["pinEnabled"] = True
+    settings["pinCode"] = pin_code
+    settings["pinHint"] = pin_hint
+    if isinstance(data.get("colors"), dict):
+        settings["colors"].update(data["colors"])
+
+    slug = slugify(title)
+    now = int(time.time())
+
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO calendars (user_id, slug, title, settings_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user["id"], slug, title, json.dumps(settings), now, now),
+        )
+        cal_id = cur.lastrowid
+        ensure_days_for_calendar(conn, cal_id, total_days, recipient, sender)
+        conn.commit()
+    finally:
+        conn.close()
+
+    return web.json_response(
+        {
+            "calendar": {
+                "id": cal_id,
+                "slug": slug,
+                "title": title,
+                "settings": settings,
+                "created_at": now,
+                "updated_at": now,
+            }
+        },
+        status=201,
+    )
+
+
+async def api_get_calendar(request: web.Request) -> web.Response:
+    user = require_user(request)
+    cal_id = int(request.match_info["id"])
+    conn = get_db()
+    try:
+        cal = conn.execute(
+            "SELECT * FROM calendars WHERE id = ? AND user_id = ?",
+            (cal_id, user["id"]),
+        ).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+
+        settings = json.loads(cal["settings_json"])
+        total_days = int(settings.get("totalDays", 24))
+        ensure_days_for_calendar(
+            conn,
+            cal_id,
+            total_days,
+            settings.get("recipientName", "Mi Amor"),
+            settings.get("senderName", user["display_name"]),
+        )
+        conn.commit()
+
+        days_rows = conn.execute(
+            """
+            SELECT day_number, door_json, canvas_json, opened_at, reaction_json, redeemed_coupons_json, updated_at
+            FROM days
+            WHERE calendar_id = ? AND day_number <= ?
+            ORDER BY day_number ASC
+            """,
+            (cal_id, total_days),
+        ).fetchall()
+
+        days = [
+            {
+                "day_number": r["day_number"],
+                "door": json.loads(r["door_json"]),
+                "canvas": json.loads(r["canvas_json"]),
+                "opened_at": r["opened_at"],
+                "reaction": json.loads(r["reaction_json"]) if r["reaction_json"] else None,
+                "redeemed_coupons": json.loads(r["redeemed_coupons_json"] or "[]"),
+                "updated_at": r["updated_at"],
+            }
+            for r in days_rows
+        ]
+
+        return web.json_response(
+            {
+                "calendar": {
+                    "id": cal["id"],
+                    "slug": cal["slug"],
+                    "title": cal["title"],
+                    "settings": settings,
+                    "created_at": cal["created_at"],
+                    "updated_at": cal["updated_at"],
+                },
+                "days": days,
+            }
+        )
+    finally:
+        conn.close()
+
+
+async def api_update_calendar(request: web.Request) -> web.Response:
+    user = require_user(request)
+    cal_id = int(request.match_info["id"])
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    conn = get_db()
+    try:
+        cal = conn.execute(
+            "SELECT * FROM calendars WHERE id = ? AND user_id = ?",
+            (cal_id, user["id"]),
+        ).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+
+        settings = json.loads(cal["settings_json"])
+        prev_pin = (settings.get("pinCode") or "").strip() or "teamo24"
+        incoming_settings = data.get("settings")
+        if isinstance(incoming_settings, dict):
+            settings.update(incoming_settings)
+        # Always enforce mandatory link password protection
+        settings["pinEnabled"] = True
+        new_pin = (settings.get("pinCode") or "").strip()[:60]
+        settings["pinCode"] = new_pin if len(new_pin) >= 3 else prev_pin
+        title = (data.get("title") or settings.get("title") or cal["title"]).strip()[:100]
+        settings["title"] = title
+        total_days = max(1, min(31, int(settings.get("totalDays") or 24)))
+        settings["totalDays"] = total_days
+
+        now = int(time.time())
+        conn.execute(
+            """
+            UPDATE calendars
+            SET title = ?, settings_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (title, json.dumps(settings), now, cal_id),
+        )
+        ensure_days_for_calendar(
+            conn,
+            cal_id,
+            total_days,
+            settings.get("recipientName", "Mi Amor"),
+            settings.get("senderName", user["display_name"]),
+        )
+        conn.commit()
+        return web.json_response(
+            {
+                "calendar": {
+                    "id": cal_id,
+                    "slug": cal["slug"],
+                    "title": title,
+                    "settings": settings,
+                    "updated_at": now,
+                }
+            }
+        )
+    finally:
+        conn.close()
+
+
+async def api_delete_calendar(request: web.Request) -> web.Response:
+    user = require_user(request)
+    cal_id = int(request.match_info["id"])
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            "DELETE FROM calendars WHERE id = ? AND user_id = ?",
+            (cal_id, user["id"]),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+        return web.json_response({"ok": True})
+    finally:
+        conn.close()
+
+
+async def api_update_day(request: web.Request) -> web.Response:
+    user = require_user(request)
+    cal_id = int(request.match_info["id"])
+    day_number = int(request.match_info["day_number"])
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    conn = get_db()
+    try:
+        cal = conn.execute(
+            "SELECT id FROM calendars WHERE id = ? AND user_id = ?",
+            (cal_id, user["id"]),
+        ).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+
+        row = conn.execute(
+            "SELECT * FROM days WHERE calendar_id = ? AND day_number = ?",
+            (cal_id, day_number),
+        ).fetchone()
+        if not row:
+            return web.json_response({"error": "Día no encontrado."}, status=404)
+
+        door = data.get("door") if isinstance(data.get("door"), dict) else json.loads(row["door_json"])
+        canvas = data.get("canvas") if isinstance(data.get("canvas"), dict) else json.loads(row["canvas_json"])
+        now = int(time.time())
+
+        conn.execute(
+            """
+            UPDATE days
+            SET door_json = ?, canvas_json = ?, updated_at = ?
+            WHERE calendar_id = ? AND day_number = ?
+            """,
+            (json.dumps(door), json.dumps(canvas), now, cal_id, day_number),
+        )
+        conn.execute("UPDATE calendars SET updated_at = ? WHERE id = ?", (now, cal_id))
+        conn.commit()
+        return web.json_response({"ok": True, "updated_at": now})
+    finally:
+        conn.close()
+
+
+async def api_reset_calendar_progress(request: web.Request) -> web.Response:
+    user = require_user(request)
+    cal_id = int(request.match_info["id"])
+    conn = get_db()
+    try:
+        cal = conn.execute(
+            "SELECT id FROM calendars WHERE id = ? AND user_id = ?",
+            (cal_id, user["id"]),
+        ).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+        conn.execute(
+            """
+            UPDATE days
+            SET opened_at = NULL, reaction_json = NULL, redeemed_coupons_json = '[]'
+            WHERE calendar_id = ?
+            """,
+            (cal_id,),
+        )
+        conn.commit()
+        return web.json_response({"ok": True})
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Media Upload & Streaming Routes
+# ---------------------------------------------------------------------------
+
+def infer_media_kind(mime_type: str, ext: str) -> str:
+    if mime_type.startswith("image/") or ext in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".avif"}:
+        return "image"
+    if mime_type.startswith("video/") or ext in {".mp4", ".mov", ".m4v"}:
+        return "video"
+    return "audio"
+
+
+async def api_upload_media(request: web.Request) -> web.Response:
+    user = require_user(request)
+    reader = await request.multipart()
+
+    file_field = None
+    calendar_id = None
+    custom_kind = None
+
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name == "calendarId":
+            val = (await part.text()).strip()
+            if val.isdigit():
+                calendar_id = int(val)
+        elif part.name == "kind":
+            custom_kind = (await part.text()).strip()
+        elif part.name == "file":
+            file_field = part
+            break
+
+    if file_field is None:
+        return web.json_response({"error": "No se recibió ningún archivo."}, status=400)
+
+    original_name = Path(file_field.filename or "archivo").name
+    ext = Path(original_name).suffix.lower()
+    mime_type = (file_field.headers.get("Content-Type") or mimetypes.guess_type(original_name)[0] or "application/octet-stream").split(";")[0].strip().lower()
+
+    if not ext:
+        guessed = mimetypes.guess_extension(mime_type) or ""
+        ext = guessed.lower()
+        if not ext and "webm" in mime_type:
+            ext = ".webm"
+        elif not ext and "mpeg" in mime_type:
+            ext = ".mp3"
+
+    if ext not in ALLOWED_EXTENSIONS and not mime_type.startswith(ALLOWED_MIME_PREFIXES):
+        return web.json_response(
+            {"error": f"Tipo de archivo no permitido ({mime_type or ext}). Sube imágenes, audios o videos."},
+            status=400,
+        )
+
+    safe_filename = f"{user['id']}_{int(time.time())}_{secrets.token_hex(8)}{ext or '.bin'}"
+    dest_path = UPLOADS_DIR / safe_filename
+
+    size_bytes = 0
+    try:
+        with dest_path.open("wb") as f:
+            while True:
+                chunk = await file_field.read_chunk(65536)
+                if not chunk:
+                    break
+                size_bytes += len(chunk)
+                if size_bytes > MAX_UPLOAD_BYTES:
+                    f.close()
+                    dest_path.unlink(missing_ok=True)
+                    return web.json_response(
+                        {"error": "El archivo supera el límite máximo de 60 MB."},
+                        status=413,
+                    )
+                f.write(chunk)
+    except Exception as exc:
+        dest_path.unlink(missing_ok=True)
+        return web.json_response({"error": f"Error al guardar el archivo: {exc}"}, status=500)
+
+    media_kind = custom_kind if custom_kind in {"image", "audio", "video", "voice"} else infer_media_kind(mime_type, ext)
+    now = int(time.time())
+
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (user["id"], calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, now),
+        )
+        media_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    return web.json_response(
+        {
+            "media": {
+                "id": media_id,
+                "filename": safe_filename,
+                "url": f"/uploads/{safe_filename}",
+                "original_name": original_name,
+                "mime_type": mime_type,
+                "media_kind": media_kind,
+                "size_bytes": size_bytes,
+                "created_at": now,
+            }
+        },
+        status=201,
+    )
+
+
+async def api_list_media(request: web.Request) -> web.Response:
+    user = require_user(request)
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, filename, original_name, mime_type, media_kind, size_bytes, created_at
+            FROM media_files
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT 200
+            """,
+            (user["id"],),
+        ).fetchall()
+        items = [
+            {
+                "id": r["id"],
+                "filename": r["filename"],
+                "url": f"/uploads/{r['filename']}",
+                "original_name": r["original_name"],
+                "mime_type": r["mime_type"],
+                "media_kind": r["media_kind"],
+                "size_bytes": r["size_bytes"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+        return web.json_response({"media": items})
+    finally:
+        conn.close()
+
+
+async def api_delete_media(request: web.Request) -> web.Response:
+    user = require_user(request)
+    media_id = int(request.match_info["id"])
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT filename FROM media_files WHERE id = ? AND user_id = ?",
+            (media_id, user["id"]),
+        ).fetchone()
+        if not row:
+            return web.json_response({"error": "Archivo no encontrado."}, status=404)
+        conn.execute("DELETE FROM media_files WHERE id = ?", (media_id,))
+        conn.commit()
+        (UPLOADS_DIR / row["filename"]).unlink(missing_ok=True)
+        return web.json_response({"ok": True})
+    finally:
+        conn.close()
+
+
+async def serve_upload(request: web.Request) -> web.StreamResponse:
+    filename = Path(request.match_info["filename"]).name
+    file_path = (UPLOADS_DIR / filename).resolve()
+    if not str(file_path).startswith(str(UPLOADS_DIR.resolve())) or not file_path.is_file():
+        raise web.HTTPNotFound()
+
+    file_size = file_path.stat().st_size
+    mime_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+    range_header = request.headers.get("Range")
+
+    if range_header and range_header.startswith("bytes="):
+        parts = range_header.replace("bytes=", "").split("-")
+        start = int(parts[0]) if parts[0] else 0
+        end = int(parts[1]) if len(parts) > 1 and parts[1] else file_size - 1
+        end = min(end, file_size - 1)
+        if start > end or start >= file_size:
+            return web.Response(status=416, headers={"Content-Range": f"bytes */{file_size}"})
+        length = end - start + 1
+        resp = web.StreamResponse(
+            status=206,
+            headers={
+                "Content-Type": mime_type,
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(length),
+                "Cache-Control": "public, max-age=86400",
+            },
+        )
+        await resp.prepare(request)
+        with file_path.open("rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(65536, remaining))
+                if not chunk:
+                    break
+                await resp.write(chunk)
+                remaining -= len(chunk)
+        await resp.write_eof()
+        return resp
+
+    resp = web.FileResponse(
+        file_path,
+        headers={
+            "Content-Type": mime_type,
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "public, max-age=86400",
+        },
+    )
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# Public / Recipient Calendar Routes (/api/public/{slug})
+# ---------------------------------------------------------------------------
+
+def sanitize_public_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
+    clean = dict(settings)
+    clean["pinRequired"] = True
+    clean["pinEnabled"] = True
+    clean.pop("pinCode", None)
+    return clean
+
+
+def check_public_pin(request: web.Request, settings: Dict[str, Any]) -> bool:
+    stored_pin = (settings.get("pinCode") or "").strip() or "teamo24"
+    provided_pin = request.headers.get("X-Calendar-Pin", "").strip()
+    if not provided_pin:
+        return False
+    return hmac.compare_digest(provided_pin, stored_pin)
+
+
+async def api_public_calendar(request: web.Request) -> web.Response:
+    slug = request.match_info["slug"]
+
+    conn = get_db()
+    try:
+        cal = conn.execute("SELECT * FROM calendars WHERE slug = ?", (slug,)).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+
+        settings = json.loads(cal["settings_json"])
+        current_user = get_current_user(request)
+        is_owner = bool(current_user and current_user["id"] == cal["user_id"])
+
+        # Mandatory password gate for every shared link (/c/<slug>)
+        if not check_public_pin(request, settings):
+            return web.json_response(
+                {
+                    "lockedByPin": True,
+                    "calendar": {
+                        "slug": cal["slug"],
+                        "title": cal["title"],
+                        "settings": sanitize_public_settings(settings),
+                    },
+                }
+            )
+
+        total_days = int(settings.get("totalDays", 24))
+        days_rows = conn.execute(
+            """
+            SELECT day_number, door_json, canvas_json, opened_at, reaction_json, redeemed_coupons_json
+            FROM days
+            WHERE calendar_id = ? AND day_number <= ?
+            ORDER BY day_number ASC
+            """,
+            (cal["id"], total_days),
+        ).fetchall()
+
+        days = [
+            {
+                "day_number": r["day_number"],
+                "door": json.loads(r["door_json"]),
+                "canvas": json.loads(r["canvas_json"]),
+                "opened_at": r["opened_at"],
+                "reaction": json.loads(r["reaction_json"]) if r["reaction_json"] else None,
+                "redeemed_coupons": json.loads(r["redeemed_coupons_json"] or "[]"),
+            }
+            for r in days_rows
+        ]
+
+        return web.json_response(
+            {
+                "lockedByPin": False,
+                "isOwner": is_owner,
+                "calendar": {
+                    "id": cal["id"],
+                    "slug": cal["slug"],
+                    "title": cal["title"],
+                    "settings": sanitize_public_settings(settings),
+                },
+                "days": days,
+            }
+        )
+    finally:
+        conn.close()
+
+
+async def api_public_open_day(request: web.Request) -> web.Response:
+    slug = request.match_info["slug"]
+    day_number = int(request.match_info["day_number"])
+    now = int(time.time())
+    conn = get_db()
+    try:
+        cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+        if not check_public_pin(request, json.loads(cal["settings_json"])):
+            return web.json_response({"error": "Contraseña requerida."}, status=403)
+        conn.execute(
+            """
+            UPDATE days
+            SET opened_at = COALESCE(opened_at, ?)
+            WHERE calendar_id = ? AND day_number = ?
+            """,
+            (now, cal["id"], day_number),
+        )
+        conn.commit()
+        return web.json_response({"ok": True, "opened_at": now})
+    finally:
+        conn.close()
+
+
+async def api_public_react_day(request: web.Request) -> web.Response:
+    slug = request.match_info["slug"]
+    day_number = int(request.match_info["day_number"])
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    emoji = (data.get("emoji") or "❤️")[:8]
+    note = (data.get("note") or "").strip()[:500]
+    reaction = {"emoji": emoji, "note": note, "at": int(time.time())}
+
+    conn = get_db()
+    try:
+        cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+        if not check_public_pin(request, json.loads(cal["settings_json"])):
+            return web.json_response({"error": "Contraseña requerida."}, status=403)
+        conn.execute(
+            "UPDATE days SET reaction_json = ? WHERE calendar_id = ? AND day_number = ?",
+            (json.dumps(reaction), cal["id"], day_number),
+        )
+        conn.commit()
+        return web.json_response({"ok": True, "reaction": reaction})
+    finally:
+        conn.close()
+
+
+async def api_public_redeem_coupon(request: web.Request) -> web.Response:
+    slug = request.match_info["slug"]
+    day_number = int(request.match_info["day_number"])
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    coupon_id = (data.get("couponId") or "").strip()
+    if not coupon_id:
+        return web.json_response({"error": "Falta couponId."}, status=400)
+
+    conn = get_db()
+    try:
+        cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+        if not check_public_pin(request, json.loads(cal["settings_json"])):
+            return web.json_response({"error": "Contraseña requerida."}, status=403)
+        row = conn.execute(
+            "SELECT redeemed_coupons_json FROM days WHERE calendar_id = ? AND day_number = ?",
+            (cal["id"], day_number),
+        ).fetchone()
+        if not row:
+            return web.json_response({"error": "Día no encontrado."}, status=404)
+
+        redeemed = json.loads(row["redeemed_coupons_json"] or "[]")
+        if coupon_id not in redeemed:
+            redeemed.append(coupon_id)
+        conn.execute(
+            "UPDATE days SET redeemed_coupons_json = ? WHERE calendar_id = ? AND day_number = ?",
+            (json.dumps(redeemed), cal["id"], day_number),
+        )
+        conn.commit()
+        return web.json_response({"ok": True, "redeemed_coupons": redeemed})
+    finally:
+        conn.close()
+
+
+async def api_health(request: web.Request) -> web.Response:
+    return web.json_response({"status": "ok", "app": "ihavegotlove"})
+
+
+# ---------------------------------------------------------------------------
+# Frontend SPA Serving
+# ---------------------------------------------------------------------------
+
+async def serve_index(request: web.Request) -> web.FileResponse:
+    return web.FileResponse(STATIC_DIR / "index.html")
+
+
+def create_app() -> web.Application:
+    init_db()
+    app = web.Application(client_max_size=MAX_UPLOAD_BYTES + 2 * 1024 * 1024)
+
+    # Auth
+    app.router.add_post("/api/auth/register", api_register)
+    app.router.add_post("/api/auth/login", api_login)
+    app.router.add_post("/api/auth/logout", api_logout)
+    app.router.add_get("/api/auth/me", api_me)
+
+    # Calendars & Days
+    app.router.add_get("/api/calendars", api_list_calendars)
+    app.router.add_post("/api/calendars", api_create_calendar)
+    app.router.add_get("/api/calendars/{id}", api_get_calendar)
+    app.router.add_put("/api/calendars/{id}", api_update_calendar)
+    app.router.add_delete("/api/calendars/{id}", api_delete_calendar)
+    app.router.add_post("/api/calendars/{id}/reset-progress", api_reset_calendar_progress)
+    app.router.add_put("/api/calendars/{id}/days/{day_number}", api_update_day)
+
+    # Media
+    app.router.add_post("/api/media/upload", api_upload_media)
+    app.router.add_get("/api/media", api_list_media)
+    app.router.add_delete("/api/media/{id}", api_delete_media)
+    app.router.add_get("/uploads/{filename}", serve_upload)
+
+    # Public / Recipient view
+    app.router.add_get("/api/public/{slug}", api_public_calendar)
+    app.router.add_post("/api/public/{slug}/days/{day_number}/open", api_public_open_day)
+    app.router.add_post("/api/public/{slug}/days/{day_number}/react", api_public_react_day)
+    app.router.add_post("/api/public/{slug}/days/{day_number}/redeem", api_public_redeem_coupon)
+
+    # Healthcheck
+    app.router.add_get("/health", api_health)
+
+    # Static assets & SPA fallback
+    app.router.add_static("/static", STATIC_DIR, show_index=False)
+    app.router.add_get("/", serve_index)
+    app.router.add_get("/c/{slug}", serve_index)
+    app.router.add_get("/studio/{id}", serve_index)
+
+    return app
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8080"))
+    host = os.environ.get("HOST", "0.0.0.0")
+    print(f"✨ ihavegotlove corriendo en http://localhost:{port}")
+    web.run_app(create_app(), host=host, port=port)
