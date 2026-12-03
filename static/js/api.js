@@ -40,6 +40,8 @@ export const api = {
   getCalendar: (id) => request(`/api/calendars/${id}`),
   updateCalendar: (id, payload, opts = {}) =>
     request(`/api/calendars/${id}`, { method: "PUT", body: payload, ...opts }),
+  syncCalendar: (id, payload, opts = {}) =>
+    request(`/api/calendars/${id}/sync`, { method: "PUT", body: payload, ...opts }),
   deleteCalendar: (id) => request(`/api/calendars/${id}`, { method: "DELETE" }),
   resetProgress: (id) => request(`/api/calendars/${id}/reset-progress`, { method: "POST" }),
 

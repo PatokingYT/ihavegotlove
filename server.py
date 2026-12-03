@@ -47,6 +47,10 @@ _RATE_BUCKETS: Dict[str, list[float]] = {}
 RATE_WINDOW_SEC = 300
 RATE_MAX_FAILS = 15
 
+# Lightweight in-memory media owner cache (reduces PostgreSQL connections on image/GIF loads)
+_MEDIA_OWNER_CACHE: Dict[str, int] = {}
+MAX_DB_BLOB_BYTES = 18 * 1024 * 1024  # 18 MB safe limit for PostgreSQL BYTEA on free tier
+
 
 def get_client_ip(request: web.Request) -> str:
     fwd = request.headers.get("X-Forwarded-For", "")
@@ -864,6 +868,95 @@ async def api_delete_calendar(request: web.Request) -> web.Response:
         conn.close()
 
 
+async def api_sync_calendar(request: web.Request) -> web.Response:
+    """Batch-save calendar settings and any modified days in ONE single DB transaction (chunk save)."""
+    user = require_user(request)
+    cal_id = int(request.match_info["id"])
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    conn = get_db()
+    try:
+        cal = conn.execute(
+            "SELECT * FROM calendars WHERE id = ? AND user_id = ?",
+            (cal_id, user["id"]),
+        ).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+
+        now = int(time.time())
+        settings = load_json_enc(cal["settings_json"], {})
+        title = cal["title"]
+
+        incoming_settings = data.get("settings")
+        if isinstance(incoming_settings, dict):
+            prev_pin = (settings.get("pinCode") or "").strip() or "teamo24"
+            settings.update(incoming_settings)
+            settings["pinEnabled"] = True
+            new_pin = (settings.get("pinCode") or "").strip()[:60]
+            settings["pinCode"] = new_pin if len(new_pin) >= 3 else prev_pin
+            title = (data.get("title") or settings.get("title") or cal["title"]).strip()[:100]
+            settings["title"] = title
+            total_days = max(1, min(31, int(settings.get("totalDays") or 24)))
+            settings["totalDays"] = total_days
+
+            conn.execute(
+                "UPDATE calendars SET title = ?, settings_json = ?, updated_at = ? WHERE id = ?",
+                (title, dump_json_enc(settings), now, cal_id),
+            )
+            ensure_days_for_calendar(
+                conn,
+                cal_id,
+                total_days,
+                settings.get("recipientName", "Mi Amor"),
+                settings.get("senderName", user["display_name"]),
+            )
+
+        incoming_days = data.get("days")
+        saved_days = []
+        if isinstance(incoming_days, list):
+            for item in incoming_days:
+                if not isinstance(item, dict):
+                    continue
+                day_num = item.get("day_number")
+                if not isinstance(day_num, int) or day_num < 1 or day_num > 31:
+                    continue
+                row = conn.execute(
+                    "SELECT door_json, canvas_json FROM days WHERE calendar_id = ? AND day_number = ?",
+                    (cal_id, day_num),
+                ).fetchone()
+                if not row:
+                    continue
+                door = item.get("door") if isinstance(item.get("door"), dict) else load_json_enc(row["door_json"], {})
+                canvas = item.get("canvas") if isinstance(item.get("canvas"), dict) else load_json_enc(row["canvas_json"], {})
+                conn.execute(
+                    """
+                    UPDATE days
+                    SET door_json = ?, canvas_json = ?, updated_at = ?
+                    WHERE calendar_id = ? AND day_number = ?
+                    """,
+                    (dump_json_enc(door), dump_json_enc(canvas), now, cal_id, day_num),
+                )
+                saved_days.append(day_num)
+
+        if saved_days and not isinstance(incoming_settings, dict):
+            conn.execute("UPDATE calendars SET updated_at = ? WHERE id = ?", (now, cal_id))
+
+        conn.commit()
+        return web.json_response(
+            {
+                "ok": True,
+                "title": title,
+                "saved_days": saved_days,
+                "updated_at": now,
+            }
+        )
+    finally:
+        conn.close()
+
+
 async def api_update_day(request: web.Request) -> web.Response:
     user = require_user(request)
     cal_id = int(request.match_info["id"])
@@ -947,87 +1040,146 @@ def infer_media_kind(mime_type: str, ext: str) -> str:
 
 async def api_upload_media(request: web.Request) -> web.Response:
     user = require_user(request)
-    reader = await request.multipart()
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
-    file_field = None
+    try:
+        reader = await request.multipart()
+    except Exception as exc:
+        return web.json_response({"error": f"Solicitud multipart inválida: {exc}"}, status=400)
+
     calendar_id = None
     custom_kind = None
+    saved_tmp: Optional[Path] = None
+    original_name = "archivo"
+    ext = ""
+    mime_type = "application/octet-stream"
+    size_bytes = 0
 
-    while True:
-        part = await reader.next()
-        if part is None:
-            break
-        if part.name == "calendarId":
-            val = (await part.text()).strip()
-            if val.isdigit():
-                calendar_id = int(val)
-        elif part.name == "kind":
-            custom_kind = (await part.text()).strip()
-        elif part.name == "file":
-            file_field = part
-            break
+    try:
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "calendarId":
+                val = (await part.text()).strip()
+                if val.isdigit():
+                    calendar_id = int(val)
+            elif part.name == "kind":
+                custom_kind = (await part.text()).strip()
+            elif part.name == "file" and saved_tmp is None:
+                original_name = Path(part.filename or "archivo").name
+                ext = Path(original_name).suffix.lower()
+                mime_type = (
+                    part.headers.get("Content-Type")
+                    or mimetypes.guess_type(original_name)[0]
+                    or "application/octet-stream"
+                ).split(";")[0].strip().lower()
 
-    if file_field is None:
+                if not ext:
+                    guessed = mimetypes.guess_extension(mime_type) or ""
+                    ext = guessed.lower()
+                    if not ext and "webm" in mime_type:
+                        ext = ".webm"
+                    elif not ext and "mpeg" in mime_type:
+                        ext = ".mp3"
+                    elif not ext and "gif" in mime_type:
+                        ext = ".gif"
+
+                if ext not in ALLOWED_EXTENSIONS and not mime_type.startswith(ALLOWED_MIME_PREFIXES):
+                    return web.json_response(
+                        {"error": f"Tipo de archivo no permitido ({mime_type or ext}). Sube imágenes, GIFs, audios o videos."},
+                        status=400,
+                    )
+
+                safe_filename = f"{user['id']}_{int(time.time())}_{secrets.token_hex(8)}{ext or '.bin'}"
+                saved_tmp = UPLOADS_DIR / safe_filename
+                with saved_tmp.open("wb") as f:
+                    while True:
+                        chunk = await part.read_chunk(65536)
+                        if not chunk:
+                            break
+                        size_bytes += len(chunk)
+                        if size_bytes > MAX_UPLOAD_BYTES:
+                            f.close()
+                            saved_tmp.unlink(missing_ok=True)
+                            return web.json_response(
+                                {"error": "El archivo supera el límite máximo de 60 MB."},
+                                status=413,
+                            )
+                        f.write(chunk)
+    except Exception as exc:
+        if saved_tmp:
+            saved_tmp.unlink(missing_ok=True)
+        return web.json_response({"error": f"Error leyendo el archivo subido: {exc}"}, status=500)
+
+    if saved_tmp is None or not saved_tmp.is_file():
         return web.json_response({"error": "No se recibió ningún archivo."}, status=400)
 
-    original_name = Path(file_field.filename or "archivo").name
-    ext = Path(original_name).suffix.lower()
-    mime_type = (file_field.headers.get("Content-Type") or mimetypes.guess_type(original_name)[0] or "application/octet-stream").split(";")[0].strip().lower()
-
-    if not ext:
-        guessed = mimetypes.guess_extension(mime_type) or ""
-        ext = guessed.lower()
-        if not ext and "webm" in mime_type:
-            ext = ".webm"
-        elif not ext and "mpeg" in mime_type:
-            ext = ".mp3"
-
-    if ext not in ALLOWED_EXTENSIONS and not mime_type.startswith(ALLOWED_MIME_PREFIXES):
-        return web.json_response(
-            {"error": f"Tipo de archivo no permitido ({mime_type or ext}). Sube imágenes, audios o videos."},
-            status=400,
-        )
-
-    safe_filename = f"{user['id']}_{int(time.time())}_{secrets.token_hex(8)}{ext or '.bin'}"
-    dest_path = UPLOADS_DIR / safe_filename
-
-    size_bytes = 0
-    try:
-        with dest_path.open("wb") as f:
-            while True:
-                chunk = await file_field.read_chunk(65536)
-                if not chunk:
-                    break
-                size_bytes += len(chunk)
-                if size_bytes > MAX_UPLOAD_BYTES:
-                    f.close()
-                    dest_path.unlink(missing_ok=True)
-                    return web.json_response(
-                        {"error": "El archivo supera el límite máximo de 60 MB."},
-                        status=413,
-                    )
-                f.write(chunk)
-    except Exception as exc:
-        dest_path.unlink(missing_ok=True)
-        return web.json_response({"error": f"Error al guardar el archivo: {exc}"}, status=500)
-
-    media_kind = custom_kind if custom_kind in {"image", "audio", "video", "voice"} else infer_media_kind(mime_type, ext)
+    safe_filename = saved_tmp.name
+    media_kind = (
+        custom_kind
+        if custom_kind in {"image", "audio", "video", "voice"}
+        else infer_media_kind(mime_type, ext)
+    )
     now = int(time.time())
-    # Always store encrypted blob in DB (for PostgreSQL persistence & privacy at rest)
-    blob_bytes = encrypt_bytes(dest_path.read_bytes()) if USE_POSTGRES else None
+
+    # Encrypt blob for PostgreSQL persistence (only when within safe memory size)
+    blob_bytes = None
+    if USE_POSTGRES and size_bytes <= MAX_DB_BLOB_BYTES:
+        try:
+            blob_bytes = encrypt_bytes(saved_tmp.read_bytes())
+        except Exception as exc:
+            print(f"[upload] encrypt_bytes warning: {exc}")
+            blob_bytes = None
 
     conn = get_db()
     try:
-        media_id = conn.insert_returning_id(
-            """
-            INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, data_blob, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (user["id"], calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, blob_bytes, now),
+        # Validate calendar_id belongs to user so FK constraint never triggers a 500
+        if calendar_id is not None:
+            cal_ok = conn.execute(
+                "SELECT id FROM calendars WHERE id = ? AND user_id = ?",
+                (calendar_id, user["id"]),
+            ).fetchone()
+            if not cal_ok:
+                calendar_id = None
+
+        try:
+            media_id = conn.insert_returning_id(
+                """
+                INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, data_blob, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user["id"], calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, blob_bytes, now),
+            )
+            conn.commit()
+        except Exception as db_exc:
+            # If PostgreSQL rejected a large BYTEA blob, rollback and store metadata so upload still succeeds!
+            print(f"[upload] DB insert with blob failed ({db_exc}), retrying without blob...")
+            try:
+                conn._conn.rollback()
+            except Exception:
+                pass
+            media_id = conn.insert_returning_id(
+                """
+                INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, data_blob, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user["id"], calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, None, now),
+            )
+            conn.commit()
+    except Exception as exc:
+        saved_tmp.unlink(missing_ok=True)
+        print(f"[upload] Fatal DB error: {type(exc).__name__}: {exc}")
+        return web.json_response(
+            {"error": f"Error al guardar en base de datos: {type(exc).__name__}"},
+            status=500,
         )
-        conn.commit()
     finally:
         conn.close()
+
+    if len(_MEDIA_OWNER_CACHE) > 1000:
+        _MEDIA_OWNER_CACHE.clear()
+    _MEDIA_OWNER_CACHE[safe_filename] = user["id"]
 
     return web.json_response(
         {
@@ -1124,26 +1276,34 @@ async def serve_upload(request: web.Request) -> web.StreamResponse:
     if not str(file_path).startswith(str(UPLOADS_DIR.resolve())):
         raise web.HTTPNotFound()
 
-    conn = get_db()
-    try:
-        row = conn.execute(
-            "SELECT user_id, calendar_id, data_blob FROM media_files WHERE filename = ?",
-            (filename,),
-        ).fetchone()
-        if not row:
-            raise web.HTTPNotFound()
-        if not _has_media_access(request, row, conn):
-            return web.json_response(
-                {"error": "Archivo privado. Debes desbloquear el calendario con su contraseña."},
-                status=403,
-            )
-        # If local disk was wiped (e.g. Render redeploy), restore decrypted bytes transparently
-        if not file_path.is_file() and row["data_blob"]:
-            plain_bytes = decrypt_bytes(bytes(row["data_blob"]))
-            if plain_bytes is not None:
-                file_path.write_bytes(plain_bytes)
-    finally:
-        conn.close()
+    # Fast path: if file exists on disk AND owner matches logged-in user in memory cache, skip DB query!
+    current_user = get_current_user(request)
+    cached_owner = _MEDIA_OWNER_CACHE.get(filename)
+    authorized = bool(current_user and cached_owner and current_user["id"] == cached_owner and file_path.is_file())
+
+    if not authorized:
+        conn = get_db()
+        try:
+            row = conn.execute(
+                "SELECT user_id, calendar_id, data_blob FROM media_files WHERE filename = ?",
+                (filename,),
+            ).fetchone()
+            if not row:
+                raise web.HTTPNotFound()
+            _MEDIA_OWNER_CACHE[filename] = row["user_id"]
+            if not _has_media_access(request, row, conn):
+                return web.json_response(
+                    {"error": "Archivo privado. Debes desbloquear el calendario con su contraseña."},
+                    status=403,
+                )
+            # If local disk was wiped (e.g. Render redeploy), restore decrypted bytes transparently
+            if not file_path.is_file() and row["data_blob"]:
+                UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+                plain_bytes = decrypt_bytes(bytes(row["data_blob"]))
+                if plain_bytes is not None:
+                    file_path.write_bytes(plain_bytes)
+        finally:
+            conn.close()
 
     if not file_path.is_file():
         raise web.HTTPNotFound()
@@ -1480,7 +1640,7 @@ async def api_public_interact_day(request: web.Request) -> web.Response:
         conn.close()
 
 
-APP_VERSION = "v2.2.0"
+APP_VERSION = "v2.3.0"
 
 async def api_health(request: web.Request) -> web.Response:
     return web.json_response(
@@ -1504,6 +1664,16 @@ async def security_headers_middleware(request: web.Request, handler):
         resp = await handler(request)
     except web.HTTPException as exc:
         resp = exc
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        if request.path.startswith("/api/"):
+            resp = web.json_response(
+                {"error": f"Error interno ({type(exc).__name__}): {exc}"},
+                status=500,
+            )
+        else:
+            raise
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -1544,6 +1714,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/calendars", api_create_calendar)
     app.router.add_get("/api/calendars/{id}", api_get_calendar)
     app.router.add_put("/api/calendars/{id}", api_update_calendar)
+    app.router.add_put("/api/calendars/{id}/sync", api_sync_calendar)
     app.router.add_delete("/api/calendars/{id}", api_delete_calendar)
     app.router.add_post("/api/calendars/{id}/reset-progress", api_reset_calendar_progress)
     app.router.add_put("/api/calendars/{id}/days/{day_number}", api_update_day)

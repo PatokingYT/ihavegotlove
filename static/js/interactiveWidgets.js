@@ -4,8 +4,8 @@
  * 2. Interactive 3D Photo Puzzle (2x2, 3x3, 4x4 swap & sliding modes, 3D tile flips, peek hint, reveal reward)
  */
 
-import { getParticles } from "./particles.js?v=2.2.0";
-import { isLightHex } from "./themes.js?v=2.2.0";
+import { getParticles } from "./particles.js?v=2.3.0";
+import { isLightHex } from "./themes.js?v=2.3.0";
 
 function esc(str) {
   return String(str ?? "")

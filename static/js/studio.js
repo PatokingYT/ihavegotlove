@@ -3,9 +3,9 @@
  * Ultra-Customizable Global Studio + Canva Day Editor Shell.
  */
 
-import { api } from "./api.js?v=2.2.0";
-import { DayCanvasEditor, escapeHtml } from "./canvasEditor.js?v=2.2.0";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.2.0";
+import { api } from "./api.js?v=2.3.0";
+import { DayCanvasEditor, escapeHtml } from "./canvasEditor.js?v=2.3.0";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.3.0";
 import {
   CURSOR_TRAIL_OPTIONS,
   DOOR_STYLES,
@@ -15,10 +15,10 @@ import {
   QUICK_TEXT_COLORS,
   ROMANTIC_THEMES,
   TITLE_EFFECT_OPTIONS,
-} from "./themes.js?v=2.2.0";
-import { applyCalendarTheme, mountPublicViewer } from "./viewer.js?v=2.2.0";
+} from "./themes.js?v=2.3.0";
+import { applyCalendarTheme, mountPublicViewer } from "./viewer.js?v=2.3.0";
 
-export const APP_VERSION = "v2.2.0";
+export const APP_VERSION = "v2.3.0";
 
 function openCreditsModal(toast) {
   document.getElementById("credits-modal-overlay")?.remove();
@@ -799,23 +799,28 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
   let dayEditor = null;
   let previewCleanup = null;
 
-  // Rock-solid independent auto-save & version-guarded state (no lost edits!)
+  // Lightweight chunked auto-save: batches ALL changes and syncs once per minute OR on manual Save!
+  const AUTO_SAVE_INTERVAL_MS = 60_000;
   let settingsDirty = false;
   let settingsVersion = 0;
-  let settingsSaveTimer = null;
-  let settingsSaving = false;
+  let syncInFlight = false;
   const dirtyDays = new Set();
   const dayVersions = new Map();
-  const daySaveTimers = new Map();
+
+  const autoSaveInterval = setInterval(() => {
+    if ((settingsDirty || dirtyDays.size > 0) && !syncInFlight) {
+      saveAllDirty({ silent: true });
+    }
+  }, AUTO_SAVE_INTERVAL_MS);
 
   const onPageHide = () => {
     if (settingsDirty || dirtyDays.size > 0) {
-      saveAllDirty({ keepalive: true });
+      saveAllDirty({ keepalive: true, silent: true });
     }
   };
   const onBeforeUnload = (e) => {
     if (settingsDirty || dirtyDays.size > 0) {
-      saveAllDirty({ keepalive: true });
+      saveAllDirty({ keepalive: true, silent: true });
       e.preventDefault();
       e.returnValue = "";
     }
@@ -825,11 +830,9 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
 
   const cleanup = () => {
     closeRgbPicker();
+    clearInterval(autoSaveInterval);
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("beforeunload", onBeforeUnload);
-    if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
-    daySaveTimers.forEach((t) => clearTimeout(t));
-    daySaveTimers.clear();
     if (dayEditor) {
       dayEditor.destroy();
       dayEditor = null;
@@ -873,11 +876,12 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
       badge.classList.toggle("saving", isBusy);
       return;
     }
-    if (settingsSaving) {
+    if (syncInFlight) {
       badge.textContent = "⏳ Guardando...";
       badge.classList.add("saving");
     } else if (settingsDirty || dirtyDays.size > 0) {
-      badge.textContent = "● Sin guardar...";
+      const pendingCount = (settingsDirty ? 1 : 0) + dirtyDays.size;
+      badge.textContent = `● ${pendingCount} pendiente${pendingCount > 1 ? "s" : ""} (auto 1m)`;
       badge.classList.add("saving");
     } else {
       badge.textContent = "✓ Todo guardado";
@@ -886,112 +890,90 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
   }
 
   function scheduleSettingsSave() {
+    // Only marks dirty locally — synced automatically every 60s or on manual Guardar!
     settingsDirty = true;
     settingsVersion++;
     updateSaveBadge();
-    if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
-    settingsSaveTimer = setTimeout(() => saveSettingsNow(), 550);
   }
 
-  async function saveSettingsNow({ keepalive = false, force = false } = {}) {
-    if (settingsSaveTimer) {
-      clearTimeout(settingsSaveTimer);
-      settingsSaveTimer = null;
+  function scheduleDaySave(dayNum) {
+    // Only marks dirty locally — synced automatically every 60s or on manual Guardar!
+    dirtyDays.add(dayNum);
+    dayVersions.set(dayNum, (dayVersions.get(dayNum) || 0) + 1);
+    updateSaveBadge();
+  }
+
+  async function saveAllDirty({ keepalive = false, forceActive = false, silent = false } = {}) {
+    const includeSettings = settingsDirty || forceActive;
+    const dayNumsToSave = new Set(dirtyDays);
+    if (forceActive && studioMode === "day") dayNumsToSave.add(activeDayNum);
+
+    if (!includeSettings && dayNumsToSave.size === 0) {
+      updateSaveBadge();
+      return true;
     }
-    if (!settingsDirty && !force) return true;
-    const versionAtStart = settingsVersion;
-    const payload = {
-      title: calendar.settings.title,
-      settings: JSON.parse(JSON.stringify(calendar.settings)),
-    };
-    settingsSaving = true;
+
+    const settingsVerSnap = settingsVersion;
+    const dayVerSnaps = new Map();
+    const daysPayload = [];
+    for (const num of dayNumsToSave) {
+      const d = days.find((x) => x.day_number === num);
+      if (!d) continue;
+      dayVerSnaps.set(num, dayVersions.get(num) || 0);
+      daysPayload.push({
+        day_number: num,
+        door: JSON.parse(JSON.stringify(d.door)),
+        canvas: JSON.parse(JSON.stringify(d.canvas)),
+      });
+    }
+
+    const payload = {};
+    if (includeSettings) {
+      payload.title = calendar.settings.title;
+      payload.settings = JSON.parse(JSON.stringify(calendar.settings));
+    }
+    if (daysPayload.length > 0) {
+      payload.days = daysPayload;
+    }
+
+    syncInFlight = true;
     updateSaveBadge("⏳ Guardando...", true);
     try {
-      const res = await api.updateCalendar(calendar.id, payload, { keepalive });
-      // NEVER clobber newer local edits made while the PUT request was in flight!
-      if (settingsVersion === versionAtStart) {
-        calendar.title = res.calendar.title;
+      const res = await api.syncCalendar(calendar.id, payload, { keepalive });
+      if (includeSettings && settingsVersion === settingsVerSnap) {
+        calendar.title = res.title || calendar.settings.title;
         settingsDirty = false;
-      } else {
-        // Newer edits happened during save — immediately schedule another save!
-        settingsSaveTimer = setTimeout(() => saveSettingsNow(), 250);
       }
-      if (days.length !== calendar.settings.totalDays) {
+      for (const [num, snapVer] of dayVerSnaps.entries()) {
+        if ((dayVersions.get(num) || 0) === snapVer) {
+          dirtyDays.delete(num);
+        }
+      }
+
+      if (includeSettings && days.length !== calendar.settings.totalDays) {
         const refreshed = await api.getCalendar(calendar.id);
-        // Preserve any locally edited dirty days when refreshing day count
         const existingMap = new Map(days.map((d) => [d.day_number, d]));
         days = refreshed.days.map((rd) => (dirtyDays.has(rd.day_number) ? existingMap.get(rd.day_number) || rd : rd));
         if (studioMode === "overview") renderOverviewCenter();
       }
-      settingsSaving = false;
+      syncInFlight = false;
       updateSaveBadge();
       return true;
     } catch (err) {
-      settingsSaving = false;
-      settingsDirty = true;
+      syncInFlight = false;
       updateSaveBadge("⚠️ Error al guardar", true);
-      if (!keepalive) toast(`Error al guardar configuración: ${err.message}`, true);
+      if (!silent && !keepalive) toast(`Error al guardar: ${err.message}`, true);
       return false;
     }
   }
 
-  function scheduleDaySave(dayNum) {
+  async function saveSettingsNow(opts = {}) {
+    return saveAllDirty({ ...opts, forceActive: Boolean(opts.force) });
+  }
+
+  async function saveDayNow(dayNum, opts = {}) {
     dirtyDays.add(dayNum);
-    dayVersions.set(dayNum, (dayVersions.get(dayNum) || 0) + 1);
-    updateSaveBadge();
-    const prev = daySaveTimers.get(dayNum);
-    if (prev) clearTimeout(prev);
-    daySaveTimers.set(
-      dayNum,
-      setTimeout(() => saveDayNow(dayNum), 550)
-    );
-  }
-
-  async function saveDayNow(dayNum, { keepalive = false, force = false } = {}) {
-    const prev = daySaveTimers.get(dayNum);
-    if (prev) {
-      clearTimeout(prev);
-      daySaveTimers.delete(dayNum);
-    }
-    if (!dirtyDays.has(dayNum) && !force) return true;
-    const d = days.find((x) => x.day_number === dayNum);
-    if (!d) return true;
-    const versionAtStart = dayVersions.get(dayNum) || 0;
-    const payload = {
-      door: JSON.parse(JSON.stringify(d.door)),
-      canvas: JSON.parse(JSON.stringify(d.canvas)),
-    };
-    updateSaveBadge("⏳ Guardando día...", true);
-    try {
-      await api.updateDay(calendar.id, dayNum, payload, { keepalive });
-      if ((dayVersions.get(dayNum) || 0) === versionAtStart) {
-        dirtyDays.delete(dayNum);
-      } else {
-        daySaveTimers.set(dayNum, setTimeout(() => saveDayNow(dayNum), 250));
-      }
-      updateSaveBadge();
-      return true;
-    } catch (err) {
-      dirtyDays.add(dayNum);
-      updateSaveBadge("⚠️ Error al guardar", true);
-      if (!keepalive) toast(`Error al guardar Día ${dayNum}: ${err.message}`, true);
-      return false;
-    }
-  }
-
-  async function saveAllDirty({ keepalive = false, forceActive = false } = {}) {
-    const tasks = [];
-    if (settingsDirty || forceActive) {
-      tasks.push(saveSettingsNow({ keepalive, force: forceActive }));
-    }
-    const dayNums = new Set(dirtyDays);
-    if (forceActive && studioMode === "day") dayNums.add(activeDayNum);
-    for (const num of dayNums) {
-      tasks.push(saveDayNow(num, { keepalive, force: forceActive }));
-    }
-    if (tasks.length === 0) return true;
-    const results = await Promise.all(tasks);
-    return results.every(Boolean);
+    return saveAllDirty(opts);
   }
 
   async function handleUploadFile(file, kind = null) {
@@ -1149,15 +1131,15 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
       cleanup();
       onNavigate("/");
     });
-    root.querySelector("#mode-overview").addEventListener("click", async () => {
-      await saveAllDirty();
+    root.querySelector("#mode-overview").addEventListener("click", () => {
       studioMode = "overview";
       renderStudio();
+      updateSaveBadge();
     });
-    root.querySelector("#mode-day").addEventListener("click", async () => {
-      await saveAllDirty();
+    root.querySelector("#mode-day").addEventListener("click", () => {
       studioMode = "day";
       renderStudio();
+      updateSaveBadge();
     });
     root.querySelector("#st-credits")?.addEventListener("click", () => openCreditsModal(toast));
     root.querySelector("#st-save").addEventListener("click", async () => {
@@ -1182,20 +1164,20 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
     });
 
     if (studioMode === "day") {
-      root.querySelector("#prev-day-btn")?.addEventListener("click", async () => {
-        await saveDayNow(activeDayNum);
+      root.querySelector("#prev-day-btn")?.addEventListener("click", () => {
         activeDayNum = activeDayNum > 1 ? activeDayNum - 1 : days.length;
         renderStudio();
+        updateSaveBadge();
       });
-      root.querySelector("#next-day-btn")?.addEventListener("click", async () => {
-        await saveDayNow(activeDayNum);
+      root.querySelector("#next-day-btn")?.addEventListener("click", () => {
         activeDayNum = activeDayNum < days.length ? activeDayNum + 1 : 1;
         renderStudio();
+        updateSaveBadge();
       });
-      root.querySelector("#day-jump-select")?.addEventListener("change", async (e) => {
-        await saveDayNow(activeDayNum);
+      root.querySelector("#day-jump-select")?.addEventListener("change", (e) => {
         activeDayNum = Number(e.target.value);
         renderStudio();
+        updateSaveBadge();
       });
 
       const dayObj = days.find((d) => d.day_number === activeDayNum) || days[0];

@@ -2,9 +2,9 @@
  * Main SPA Entry Point & Client-Side Router for Lumina Adviento.
  */
 
-import { api } from "./api.js?v=2.2.0";
-import { mountAuthView, mountDashboardView, mountStudioView } from "./studio.js?v=2.2.0";
-import { mountPublicViewer } from "./viewer.js?v=2.2.0";
+import { api } from "./api.js?v=2.3.0";
+import { mountAuthView, mountDashboardView, mountStudioView } from "./studio.js?v=2.3.0";
+import { mountPublicViewer } from "./viewer.js?v=2.3.0";
 
 const appEl = document.getElementById("app");
 const toastContainer = document.getElementById("toast-container");
