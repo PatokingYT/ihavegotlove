@@ -1480,11 +1480,14 @@ async def api_public_interact_day(request: web.Request) -> web.Response:
         conn.close()
 
 
+APP_VERSION = "v2.2.0"
+
 async def api_health(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "status": "ok",
             "app": "ihavegotlove",
+            "version": APP_VERSION,
             "datastore": "postgresql" if USE_POSTGRES else "sqlite",
             "encryption": "fernet-aes-hmac",
         }
@@ -1509,7 +1512,8 @@ async def security_headers_middleware(request: web.Request, handler):
     if request.path.startswith("/api/"):
         resp.headers.setdefault("Cache-Control", "private, no-store")
     elif request.path.startswith("/static/") or request.path == "/" or request.path.startswith(("/studio/", "/c/")):
-        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
     return resp
 
 

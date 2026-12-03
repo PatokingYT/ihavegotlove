@@ -12,10 +12,10 @@ import {
   getDayTemplates,
   isLightHex,
   uid,
-} from "./themes.js";
-import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js";
-import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js";
+} from "./themes.js?v=2.2.0";
+import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.2.0";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.2.0";
+import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.2.0";
 
 export function escapeHtml(str) {
   return String(str ?? "")

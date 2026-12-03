@@ -3,9 +3,9 @@
  * Ultra-Customizable Global Studio + Canva Day Editor Shell.
  */
 
-import { api } from "./api.js";
-import { DayCanvasEditor, escapeHtml } from "./canvasEditor.js";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js";
+import { api } from "./api.js?v=2.2.0";
+import { DayCanvasEditor, escapeHtml } from "./canvasEditor.js?v=2.2.0";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.2.0";
 import {
   CURSOR_TRAIL_OPTIONS,
   DOOR_STYLES,
@@ -15,8 +15,67 @@ import {
   QUICK_TEXT_COLORS,
   ROMANTIC_THEMES,
   TITLE_EFFECT_OPTIONS,
-} from "./themes.js";
-import { applyCalendarTheme, mountPublicViewer } from "./viewer.js";
+} from "./themes.js?v=2.2.0";
+import { applyCalendarTheme, mountPublicViewer } from "./viewer.js?v=2.2.0";
+
+export const APP_VERSION = "v2.2.0";
+
+function openCreditsModal(toast) {
+  document.getElementById("credits-modal-overlay")?.remove();
+  const wrap = document.createElement("div");
+  wrap.id = "credits-modal-overlay";
+  wrap.className = "modal-backdrop";
+  wrap.innerHTML = `
+    <div class="modal-panel" style="max-width:440px; text-align:center; padding:32px 26px">
+      <div style="display:flex; justify-content:flex-end; margin-bottom:4px">
+        <button type="button" class="btn btn-glass btn-sm" id="close-credits-btn">✕</button>
+      </div>
+      <div class="bento-banner-avatar" style="margin:0 auto 14px; width:62px; height:62px; font-size:1.5rem">♥</div>
+      <h2 style="margin:0 0 6px; font-family:var(--font-display); font-size:1.75rem; color:#111114">ihavegotlove</h2>
+      <div style="display:inline-flex; align-items:center; gap:6px; padding:4px 12px; border-radius:999px; background:#f4f4f6; border:1px solid var(--ui-border); font-size:0.78rem; font-weight:700; color:#111114; margin-bottom:20px">
+        <span>Versión actual</span>
+        <span style="color:#e11d48">${APP_VERSION}</span>
+      </div>
+
+      <div style="padding:16px; border-radius:16px; background:#fafafa; border:1px solid var(--ui-border); margin-bottom:18px; text-align:left">
+        <div style="font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--ui-muted); margin-bottom:6px">
+          Creado por
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap">
+          <div>
+            <strong style="font-size:1.05rem; color:#111114">@ihavegotlag</strong>
+            <div style="font-size:0.78rem; color:var(--ui-muted)">en Instagram</div>
+          </div>
+          <a href="https://instagram.com/ihavegotlag" target="_blank" rel="noopener noreferrer" class="btn btn-rose btn-sm">
+            📸 Instagram ↗
+          </a>
+        </div>
+      </div>
+
+      <div style="font-size:0.76rem; color:var(--ui-muted); line-height:1.6; margin-bottom:16px">
+        Incluye: Editor Canva · Quizzes de pareja · Puzzles 3D de foto · Animaciones 3D de regalos · Selector RGB · Encriptación AES y enlaces privados.
+      </div>
+
+      <button type="button" class="btn btn-primary btn-sm" id="copy-ig-btn" style="width:100%">
+        ❐ Copiar @ihavegotlag
+      </button>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.querySelector("#close-credits-btn")?.addEventListener("click", close);
+  wrap.addEventListener("click", (e) => {
+    if (e.target === wrap) close();
+  });
+  wrap.querySelector("#copy-ig-btn")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText("@ihavegotlag");
+      toast?.("¡@ihavegotlag copiado! 📸");
+    } catch {
+      toast?.("@ihavegotlag en Instagram");
+    }
+  });
+}
 
 function formatShortDate(ts) {
   if (!ts) return "Hoy";
@@ -123,9 +182,16 @@ export function mountAuthView({ root, onAuthSuccess, toast }) {
               ${mode === "login" ? "Entrar a mi Studio →" : "Crear cuenta gratis →"}
             </button>
           </form>
+          <div style="margin-top:16px; text-align:center">
+            <button type="button" id="auth-credits-btn" style="border:none; background:transparent; color:var(--ui-muted); font-size:0.78rem; cursor:pointer; font-family:inherit">
+              ✦ Créditos · ${APP_VERSION} · @ihavegotlag
+            </button>
+          </div>
         </div>
       </div>
     `;
+
+    root.querySelector("#auth-credits-btn")?.addEventListener("click", () => openCreditsModal(toast));
 
     root.querySelector("#tab-login").addEventListener("click", () => {
       mode = "login";
@@ -264,6 +330,9 @@ export async function mountDashboardView({ root, user, onNavigate, onLogout, toa
           <div class="bento-nav-group">
             <button type="button" class="bento-nav-item" id="sb-new-cal">
               <span>＋</span><span>Nuevo calendario</span>
+            </button>
+            <button type="button" class="bento-nav-item" id="sb-credits">
+              <span>✦</span><span>Créditos <small style="opacity:0.65">(${APP_VERSION})</small></span>
             </button>
           </div>
 
@@ -521,6 +590,7 @@ export async function mountDashboardView({ root, user, onNavigate, onLogout, toa
     });
     root.querySelector("#logout-btn").addEventListener("click", onLogout);
     root.querySelector("#sb-new-cal")?.addEventListener("click", openCreateModal);
+    root.querySelector("#sb-credits")?.addEventListener("click", () => openCreditsModal(toast));
     root.querySelector("#banner-create")?.addEventListener("click", openCreateModal);
     root.querySelector("#mid-new-btn")?.addEventListener("click", openCreateModal);
     root.querySelector("#list-new-btn")?.addEventListener("click", openCreateModal);
@@ -1023,7 +1093,8 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
           </div>
 
           <div class="studio-topbar-right">
-            <span class="save-badge" id="save-badge">✓ Guardado</span>
+            <span class="save-badge" id="save-badge">✓ Todo guardado</span>
+            <button type="button" class="btn btn-glass btn-sm" id="st-credits" title="Créditos y versión">✦ ${APP_VERSION}</button>
             <button type="button" class="btn btn-glass btn-sm" id="st-save">💾 Guardar</button>
             <button type="button" class="btn btn-glass btn-sm" id="st-preview">👁️ Vista Previa</button>
             <button type="button" class="btn btn-primary btn-sm" id="st-share">🔗 Compartir</button>
@@ -1088,6 +1159,7 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
       studioMode = "day";
       renderStudio();
     });
+    root.querySelector("#st-credits")?.addEventListener("click", () => openCreditsModal(toast));
     root.querySelector("#st-save").addEventListener("click", async () => {
       const ok = await saveAllDirty({ forceActive: true });
       if (ok) toast("¡Todos tus cambios fueron guardados! ✓");
