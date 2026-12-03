@@ -11,6 +11,7 @@ import {
   DOOR_STYLES,
   EFFECT_OPTIONS,
   FONT_OPTIONS,
+  GIFT_ANIMATION_OPTIONS,
   QUICK_TEXT_COLORS,
   ROMANTIC_THEMES,
   TITLE_EFFECT_OPTIONS,
@@ -727,11 +728,38 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
   let activeDayNum = 1;
   let dayEditor = null;
   let previewCleanup = null;
-  let saveTimer = null;
+
+  // Rock-solid independent auto-save & version-guarded state (no lost edits!)
+  let settingsDirty = false;
+  let settingsVersion = 0;
+  let settingsSaveTimer = null;
+  let settingsSaving = false;
+  const dirtyDays = new Set();
+  const dayVersions = new Map();
+  const daySaveTimers = new Map();
+
+  const onPageHide = () => {
+    if (settingsDirty || dirtyDays.size > 0) {
+      saveAllDirty({ keepalive: true });
+    }
+  };
+  const onBeforeUnload = (e) => {
+    if (settingsDirty || dirtyDays.size > 0) {
+      saveAllDirty({ keepalive: true });
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  };
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("beforeunload", onBeforeUnload);
 
   const cleanup = () => {
     closeRgbPicker();
-    if (saveTimer) clearTimeout(saveTimer);
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("beforeunload", onBeforeUnload);
+    if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
+    daySaveTimers.forEach((t) => clearTimeout(t));
+    daySaveTimers.clear();
     if (dayEditor) {
       dayEditor.destroy();
       dayEditor = null;
@@ -767,58 +795,133 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
     return cleanup;
   }
 
-  function setSaveStatus(text, saving = false) {
+  function updateSaveBadge(customText = null, isBusy = false) {
     const badge = root.querySelector("#save-badge");
-    if (badge) {
-      badge.textContent = text;
-      badge.classList.toggle("saving", saving);
+    if (!badge) return;
+    if (customText) {
+      badge.textContent = customText;
+      badge.classList.toggle("saving", isBusy);
+      return;
+    }
+    if (settingsSaving) {
+      badge.textContent = "⏳ Guardando...";
+      badge.classList.add("saving");
+    } else if (settingsDirty || dirtyDays.size > 0) {
+      badge.textContent = "● Sin guardar...";
+      badge.classList.add("saving");
+    } else {
+      badge.textContent = "✓ Todo guardado";
+      badge.classList.remove("saving");
     }
   }
 
   function scheduleSettingsSave() {
-    setSaveStatus("Guardando...", true);
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => saveSettingsNow(), 600);
+    settingsDirty = true;
+    settingsVersion++;
+    updateSaveBadge();
+    if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = setTimeout(() => saveSettingsNow(), 550);
   }
 
-  async function saveSettingsNow() {
+  async function saveSettingsNow({ keepalive = false, force = false } = {}) {
+    if (settingsSaveTimer) {
+      clearTimeout(settingsSaveTimer);
+      settingsSaveTimer = null;
+    }
+    if (!settingsDirty && !force) return true;
+    const versionAtStart = settingsVersion;
+    const payload = {
+      title: calendar.settings.title,
+      settings: JSON.parse(JSON.stringify(calendar.settings)),
+    };
+    settingsSaving = true;
+    updateSaveBadge("⏳ Guardando...", true);
     try {
-      setSaveStatus("Guardando...", true);
-      const res = await api.updateCalendar(calendar.id, {
-        title: calendar.settings.title,
-        settings: calendar.settings,
-      });
-      calendar.title = res.calendar.title;
-      calendar.settings = res.calendar.settings;
+      const res = await api.updateCalendar(calendar.id, payload, { keepalive });
+      // NEVER clobber newer local edits made while the PUT request was in flight!
+      if (settingsVersion === versionAtStart) {
+        calendar.title = res.calendar.title;
+        settingsDirty = false;
+      } else {
+        // Newer edits happened during save — immediately schedule another save!
+        settingsSaveTimer = setTimeout(() => saveSettingsNow(), 250);
+      }
       if (days.length !== calendar.settings.totalDays) {
         const refreshed = await api.getCalendar(calendar.id);
-        days = refreshed.days;
+        // Preserve any locally edited dirty days when refreshing day count
+        const existingMap = new Map(days.map((d) => [d.day_number, d]));
+        days = refreshed.days.map((rd) => (dirtyDays.has(rd.day_number) ? existingMap.get(rd.day_number) || rd : rd));
         if (studioMode === "overview") renderOverviewCenter();
       }
-      setSaveStatus("✓ Guardado", false);
+      settingsSaving = false;
+      updateSaveBadge();
+      return true;
     } catch (err) {
-      setSaveStatus("Error al guardar", false);
-      toast(err.message, true);
+      settingsSaving = false;
+      settingsDirty = true;
+      updateSaveBadge("⚠️ Error al guardar", true);
+      if (!keepalive) toast(`Error al guardar configuración: ${err.message}`, true);
+      return false;
     }
   }
 
   function scheduleDaySave(dayNum) {
-    setSaveStatus("Guardando día...", true);
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => saveDayNow(dayNum), 600);
+    dirtyDays.add(dayNum);
+    dayVersions.set(dayNum, (dayVersions.get(dayNum) || 0) + 1);
+    updateSaveBadge();
+    const prev = daySaveTimers.get(dayNum);
+    if (prev) clearTimeout(prev);
+    daySaveTimers.set(
+      dayNum,
+      setTimeout(() => saveDayNow(dayNum), 550)
+    );
   }
 
-  async function saveDayNow(dayNum) {
-    const d = days.find((x) => x.day_number === dayNum);
-    if (!d) return;
-    try {
-      setSaveStatus("Guardando día...", true);
-      await api.updateDay(calendar.id, dayNum, { door: d.door, canvas: d.canvas });
-      setSaveStatus("✓ Guardado", false);
-    } catch (err) {
-      setSaveStatus("Error al guardar", false);
-      toast(err.message, true);
+  async function saveDayNow(dayNum, { keepalive = false, force = false } = {}) {
+    const prev = daySaveTimers.get(dayNum);
+    if (prev) {
+      clearTimeout(prev);
+      daySaveTimers.delete(dayNum);
     }
+    if (!dirtyDays.has(dayNum) && !force) return true;
+    const d = days.find((x) => x.day_number === dayNum);
+    if (!d) return true;
+    const versionAtStart = dayVersions.get(dayNum) || 0;
+    const payload = {
+      door: JSON.parse(JSON.stringify(d.door)),
+      canvas: JSON.parse(JSON.stringify(d.canvas)),
+    };
+    updateSaveBadge("⏳ Guardando día...", true);
+    try {
+      await api.updateDay(calendar.id, dayNum, payload, { keepalive });
+      if ((dayVersions.get(dayNum) || 0) === versionAtStart) {
+        dirtyDays.delete(dayNum);
+      } else {
+        daySaveTimers.set(dayNum, setTimeout(() => saveDayNow(dayNum), 250));
+      }
+      updateSaveBadge();
+      return true;
+    } catch (err) {
+      dirtyDays.add(dayNum);
+      updateSaveBadge("⚠️ Error al guardar", true);
+      if (!keepalive) toast(`Error al guardar Día ${dayNum}: ${err.message}`, true);
+      return false;
+    }
+  }
+
+  async function saveAllDirty({ keepalive = false, forceActive = false } = {}) {
+    const tasks = [];
+    if (settingsDirty || forceActive) {
+      tasks.push(saveSettingsNow({ keepalive, force: forceActive }));
+    }
+    const dayNums = new Set(dirtyDays);
+    if (forceActive && studioMode === "day") dayNums.add(activeDayNum);
+    for (const num of dayNums) {
+      tasks.push(saveDayNow(num, { keepalive, force: forceActive }));
+    }
+    if (tasks.length === 0) return true;
+    const results = await Promise.all(tasks);
+    return results.every(Boolean);
   }
 
   async function handleUploadFile(file, kind = null) {
@@ -971,27 +1074,26 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
     });
 
     root.querySelector("#st-back").addEventListener("click", async () => {
-      await saveSettingsNow();
+      await saveAllDirty();
       cleanup();
       onNavigate("/");
     });
     root.querySelector("#mode-overview").addEventListener("click", async () => {
-      if (studioMode === "day") await saveDayNow(activeDayNum);
+      await saveAllDirty();
       studioMode = "overview";
       renderStudio();
     });
-    root.querySelector("#mode-day").addEventListener("click", () => {
+    root.querySelector("#mode-day").addEventListener("click", async () => {
+      await saveAllDirty();
       studioMode = "day";
       renderStudio();
     });
     root.querySelector("#st-save").addEventListener("click", async () => {
-      if (studioMode === "day") await saveDayNow(activeDayNum);
-      else await saveSettingsNow();
-      toast("Cambios guardados ✓");
+      const ok = await saveAllDirty({ forceActive: true });
+      if (ok) toast("¡Todos tus cambios fueron guardados! ✓");
     });
     root.querySelector("#st-preview").addEventListener("click", async () => {
-      if (studioMode === "day") await saveDayNow(activeDayNum);
-      else await saveSettingsNow();
+      await saveAllDirty({ forceActive: true });
       studioMode = "preview";
       renderStudio();
     });
@@ -1472,7 +1574,18 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
       });
     } else if (globalTab === "doors") {
       body.innerHTML = `
-        <h4 class="section-title">Animaciones Vivas (Tipo Video)</h4>
+        <h4 class="section-title">Animaciones Vivas 3D</h4>
+        <div class="field">
+          <label>Animación al abrir cada sorpresa 🎁</label>
+          <select class="select" id="g-gift-anim">
+            ${GIFT_ANIMATION_OPTIONS.map(
+              (ga) =>
+                `<option value="${ga.id}" ${(s.giftAnimation || "gift-box-3d") === ga.id ? "selected" : ""}>${escapeHtml(
+                  ga.name
+                )}</option>`
+            ).join("")}
+          </select>
+        </div>
         <div class="toggle-row">
           <span>Efecto 3D Tilt al mover el mouse</span>
           <label class="switch">
@@ -1605,6 +1718,10 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
         </div>
       `;
 
+      body.querySelector("#g-gift-anim")?.addEventListener("change", (e) => {
+        s.giftAnimation = e.target.value;
+        scheduleSettingsSave();
+      });
       body.querySelector("#g-tilt3d").addEventListener("change", (e) => {
         s.cardTilt3D = e.target.checked;
         scheduleSettingsSave();
@@ -1677,7 +1794,9 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
       });
       body.querySelector("#g-total-days").addEventListener("change", (e) => {
         s.totalDays = Math.max(1, Math.min(31, Number(e.target.value) || 24));
-        saveSettingsNow();
+        settingsDirty = true;
+        settingsVersion++;
+        saveSettingsNow({ force: true });
       });
       body.querySelector("#g-cols").addEventListener("change", (e) => {
         s.columns = Number(e.target.value);
@@ -1867,6 +1986,8 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
                 const imgCount = els.filter((e) => e.type === "image").length;
                 const audioCount = els.filter((e) => e.type === "audio" || e.type === "voice" || e.type === "embed").length;
                 const couponCount = els.filter((e) => e.type === "coupon").length;
+                const quizCount = els.filter((e) => e.type === "quiz").length;
+                const puzzleCount = els.filter((e) => e.type === "puzzle").length;
                 return `
                 <div class="studio-day-tile" data-open-day="${d.day_number}">
                   <div style="display:flex; align-items:center; justify-content:space-between">
@@ -1877,9 +1998,11 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
                     ${escapeHtml(d.door?.subtitle || "Personalizar día")}
                   </div>
                   <div class="studio-day-badges">
-                    <span>✦ ${els.length} elem.</span>
+                    <span>✦ ${els.length}</span>
                     ${imgCount ? `<span>📸 ${imgCount}</span>` : ""}
                     ${audioCount ? `<span>🎵 ${audioCount}</span>` : ""}
+                    ${quizCount ? `<span>💘 Quiz</span>` : ""}
+                    ${puzzleCount ? `<span>🧩 3D</span>` : ""}
                     ${couponCount ? `<span>🎟️ ${couponCount}</span>` : ""}
                     ${d.reaction ? `<span>${escapeHtml(d.reaction.emoji)}</span>` : ""}
                   </div>

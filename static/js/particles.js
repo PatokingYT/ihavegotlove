@@ -13,6 +13,7 @@ class ParticleEngine {
     this.trailMode = "sparkles";
     this.particles = [];
     this.confetti = [];
+    this.hearts3d = [];
     this.trails = [];
     this.mouseX = 0;
     this.lastTrailTime = 0;
@@ -120,6 +121,42 @@ class ParticleEngine {
         maxLife: 52 + Math.random() * 40,
         rot: Math.random() * Math.PI * 2,
         rotSpeed: (Math.random() - 0.5) * 0.22,
+      });
+    }
+    if (!this.running) {
+      this.running = true;
+      this.tick();
+    }
+  }
+
+  /**
+   * 3D-shaded tumbling hearts burst (with specular gloss and depth scaling).
+   */
+  burstHearts3D(x = this.width / 2, y = this.height / 2, count = 28) {
+    const hues = [
+      ["#fb7185", "#be123c"],
+      ["#f472b6", "#be185d"],
+      ["#fda4af", "#e11d48"],
+      ["#f9a8d4", "#db2777"],
+      ["#fbbf24", "#d97706"],
+    ];
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 2.2 + Math.random() * 6.8;
+      const [c1, c2] = hues[i % hues.length];
+      this.hearts3d.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 3.6,
+        size: 9 + Math.random() * 14,
+        spin: Math.random() * Math.PI * 2,
+        spinSpeed: 0.08 + Math.random() * 0.14,
+        tilt: (Math.random() - 0.5) * 0.6,
+        c1,
+        c2,
+        life: 0,
+        maxLife: 62 + Math.random() * 38,
       });
     }
     if (!this.running) {
@@ -273,6 +310,42 @@ class ParticleEngine {
       ctx.restore();
 
       if (c.life >= c.maxLife) this.confetti.splice(i, 1);
+    }
+
+    // 4. 3D Shaded Tumbling Hearts Burst
+    for (let i = this.hearts3d.length - 1; i >= 0; i--) {
+      const h = this.hearts3d[i];
+      h.life++;
+      h.x += h.vx;
+      h.y += h.vy;
+      h.vy += 0.12;
+      h.vx *= 0.988;
+      h.spin += h.spinSpeed;
+      const alpha = Math.max(0, 1 - Math.pow(h.life / h.maxLife, 1.4));
+      const scaleX = Math.max(0.22, Math.abs(Math.cos(h.spin)));
+
+      ctx.save();
+      ctx.translate(h.x, h.y);
+      ctx.rotate(h.tilt);
+      ctx.scale((h.size / 10) * scaleX, h.size / 10);
+      ctx.globalAlpha = alpha;
+
+      const grad = ctx.createRadialGradient(-2, 2, 0.5, 0, 5, 8);
+      grad.addColorStop(0, "#ffffff");
+      grad.addColorStop(0.28, h.c1);
+      grad.addColorStop(1, h.c2);
+
+      ctx.beginPath();
+      ctx.moveTo(0, 3);
+      ctx.bezierCurveTo(0, 0, -5, 0, -5, 3);
+      ctx.bezierCurveTo(-5, 6, 0, 8.5, 0, 10.5);
+      ctx.bezierCurveTo(0, 8.5, 5, 6, 5, 3);
+      ctx.bezierCurveTo(5, 0, 0, 0, 0, 3);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.restore();
+
+      if (h.life >= h.maxLife) this.hearts3d.splice(i, 1);
     }
 
     this.rafId = requestAnimationFrame(this.tick);

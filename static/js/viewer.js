@@ -494,10 +494,26 @@ export async function mountPublicViewer({
         }
 
         const wasClosed = !scene.classList.contains("opened");
+        const triggerReveal = () => {
+          const animType = s.giftAnimation || "gift-box-3d";
+          if (animType !== "none" && wasClosed) {
+            playOpeningAnimation3D(animType, dayObj, s, () => {
+              openDayModal(dayObj, s, calendar.slug, isPreview);
+            });
+          } else if (animType !== "none") {
+            playOpeningAnimation3D(animType, dayObj, s, () => {
+              openDayModal(dayObj, s, calendar.slug, isPreview);
+            });
+          } else {
+            openDayModal(dayObj, s, calendar.slug, isPreview);
+          }
+        };
+
         if (wasClosed) {
           scene.classList.add("opened");
           const rect = scene.getBoundingClientRect();
-          getParticles().burst(rect.left + rect.width / 2, rect.top + rect.height / 2, num === total ? 110 : 44);
+          getParticles().burstHearts3D(rect.left + rect.width / 2, rect.top + rect.height / 2, num === total ? 55 : 26);
+          getParticles().burst(rect.left + rect.width / 2, rect.top + rect.height / 2, num === total ? 95 : 36);
           dayObj.opened_at = Math.floor(Date.now() / 1000);
           if (!isPreview) {
             api.openPublicDay(calendar.slug, num, pinValue).catch(() => {});
@@ -508,12 +524,125 @@ export async function mountPublicViewer({
           if (pText) pText.textContent = `${nowOpened} de ${total} sorpresas abiertas`;
           if (pFill) pFill.style.width = `${Math.round((nowOpened / Math.max(1, total)) * 100)}%`;
 
-          setTimeout(() => openDayModal(dayObj, s, calendar.slug, isPreview), 420);
+          setTimeout(triggerReveal, 340);
         } else {
-          openDayModal(dayObj, s, calendar.slug, isPreview);
+          triggerReveal();
         }
       });
     });
+  }
+
+  /**
+   * Play immersive 3D gift opening animation (3D Gift Box, 3D Hearts Bloom, or 3D Wax Envelope)
+   * right before morphing smoothly into the day's Canva surprise modal!
+   */
+  function playOpeningAnimation3D(animType, dayObj, settings, onComplete) {
+    const modalRoot = root.querySelector("#day-modal-root");
+    if (!modalRoot) {
+      onComplete();
+      return;
+    }
+
+    const accent = settings.colors?.accentSecondary || "#e11d48";
+    const boxMain = settings.colors?.accent || "#111114";
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      modalRoot.innerHTML = "";
+      onComplete();
+    };
+
+    if (animType === "hearts-3d") {
+      modalRoot.innerHTML = `
+        <div class="gift3d-overlay" id="gift3d-overlay">
+          <div class="hearts3d-bloom-stage">
+            <div class="heart3d-orb h1">💖</div>
+            <div class="heart3d-orb h2">❤️</div>
+            <div class="heart3d-orb h3">💗</div>
+            <div class="heart3d-orb h4">✨</div>
+            <div class="heart3d-center-badge" style="border-color:${escapeHtml(accent)}">
+              <span>Día ${dayObj.day_number}</span>
+            </div>
+          </div>
+          <div class="gift3d-hint">Abriendo tu sorpresa...</div>
+        </div>
+      `;
+      getParticles().burstHearts3D(window.innerWidth / 2, window.innerHeight / 2, 48);
+      modalRoot.querySelector("#gift3d-overlay")?.addEventListener("click", finish);
+      setTimeout(finish, 1150);
+      return;
+    }
+
+    if (animType === "envelope-3d") {
+      modalRoot.innerHTML = `
+        <div class="gift3d-overlay" id="gift3d-overlay">
+          <div class="env3d-scene" id="env3d-scene">
+            <div class="env3d-body">
+              <div class="env3d-letter">
+                <span style="font-size:1.5rem">${escapeHtml(dayObj.door?.icon || "💌")}</span>
+                <strong>Día ${dayObj.day_number}</strong>
+              </div>
+              <div class="env3d-flap"></div>
+              <div class="env3d-front"></div>
+              <div class="env3d-seal" style="background:${escapeHtml(accent)}">${escapeHtml(
+        settings.doorInitials || "♥"
+      )}</div>
+            </div>
+          </div>
+          <div class="gift3d-hint">Toca para abrir el sobre 💌</div>
+        </div>
+      `;
+      const scene = modalRoot.querySelector("#env3d-scene");
+      const openNow = () => {
+        if (scene?.classList.contains("is-open")) return;
+        scene?.classList.add("is-open");
+        getParticles().burstHearts3D(window.innerWidth / 2, window.innerHeight / 2, 34);
+        setTimeout(finish, 820);
+      };
+      modalRoot.querySelector("#gift3d-overlay")?.addEventListener("click", openNow);
+      setTimeout(openNow, 520);
+      return;
+    }
+
+    // Default: True CSS 3D Gift Box with lid, ribbon, bow & 3D heart explosion!
+    modalRoot.innerHTML = `
+      <div class="gift3d-overlay" id="gift3d-overlay">
+        <div class="gift3d-scene" id="gift3d-scene" style="--g-box:${escapeHtml(boxMain)}; --g-ribbon:${escapeHtml(
+      accent
+    )}">
+          <div class="gift3d-cube">
+            <div class="gift3d-lid">
+              <div class="gift3d-lid-top">
+                <div class="gift3d-bow"><span></span><span></span></div>
+              </div>
+              <div class="gift3d-lid-side s-front"></div>
+              <div class="gift3d-lid-side s-back"></div>
+              <div class="gift3d-lid-side s-left"></div>
+              <div class="gift3d-lid-side s-right"></div>
+            </div>
+            <div class="gift3d-face f-front"></div>
+            <div class="gift3d-face f-back"></div>
+            <div class="gift3d-face f-left"></div>
+            <div class="gift3d-face f-right"></div>
+            <div class="gift3d-face f-bottom"></div>
+            <div class="gift3d-glow-core"><span>${escapeHtml(dayObj.door?.icon || "💖")}</span></div>
+          </div>
+        </div>
+        <div class="gift3d-hint">Toca el regalo para abrir Día ${dayObj.day_number} 🎁</div>
+      </div>
+    `;
+
+    const scene = modalRoot.querySelector("#gift3d-scene");
+    const popGift = () => {
+      if (scene?.classList.contains("is-popped")) return;
+      scene?.classList.add("is-popped");
+      getParticles().burstHearts3D(window.innerWidth / 2, window.innerHeight / 2, 46);
+      getParticles().burst(window.innerWidth / 2, window.innerHeight / 2, 46);
+      setTimeout(finish, 860);
+    };
+    modalRoot.querySelector("#gift3d-overlay")?.addEventListener("click", popGift);
+    setTimeout(popGift, 720);
   }
 
   function openDayModal(dayObj, settings, calSlug, isPreview) {
@@ -588,6 +717,14 @@ export async function mountPublicViewer({
     const canvasMount = modalRoot.querySelector("#modal-canvas-mount");
     activeModalCleanup = renderReadOnlyCanvas(canvasMount, dayObj.canvas, {
       redeemedCoupons: dayObj.redeemed_coupons || [],
+      interactions: dayObj.interactions || {},
+      onInteract: async (elementId, result) => {
+        if (!dayObj.interactions) dayObj.interactions = {};
+        dayObj.interactions[elementId] = result;
+        if (!isPreview) {
+          api.interactPublicDay(calSlug, dayObj.day_number, { elementId, result }, pinValue).catch(() => {});
+        }
+      },
       onRedeemCoupon: async (couponId, btn) => {
         if (!dayObj.redeemed_coupons) dayObj.redeemed_coupons = [];
         dayObj.redeemed_coupons.push(couponId);

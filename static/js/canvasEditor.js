@@ -15,6 +15,7 @@ import {
 } from "./themes.js";
 import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js";
 import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js";
+import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js";
 
 export function escapeHtml(str) {
   return String(str ?? "")
@@ -162,6 +163,8 @@ export function renderCanvasElementDOM(el, options = {}) {
     selected = false,
     redeemedCoupons = [],
     onRedeemCoupon = null,
+    interactions = {},
+    onInteract = null,
   } = options;
 
   const wrapper = document.createElement("div");
@@ -354,6 +357,22 @@ export function renderCanvasElementDOM(el, options = {}) {
     inner.style.lineHeight = "1";
     inner.textContent = el.sticker || "✨";
     wrapper.appendChild(inner);
+  } else if (el.type === "quiz") {
+    wrapper.appendChild(
+      renderQuizElement(el, {
+        editable,
+        savedInteraction: interactions[el.id] || null,
+        onInteract,
+      })
+    );
+  } else if (el.type === "puzzle") {
+    wrapper.appendChild(
+      renderPuzzleElement(el, {
+        editable,
+        savedInteraction: interactions[el.id] || null,
+        onInteract,
+      })
+    );
   } else if (el.type === "shape") {
     const shape = document.createElement("div");
     shape.style.width = "100%";
@@ -409,6 +428,8 @@ export function renderReadOnlyCanvas(container, canvas, options = {}) {
         editable: false,
         redeemedCoupons: options.redeemedCoupons || [],
         onRedeemCoupon: options.onRedeemCoupon || null,
+        interactions: options.interactions || {},
+        onInteract: options.onInteract || null,
       })
     );
   });
@@ -678,6 +699,34 @@ export class DayCanvasEditor {
         h: 76,
         sticker: "✨",
       };
+    } else if (type === "quiz") {
+      el = {
+        ...el,
+        x: Math.round(w / 2 - 260),
+        y: Math.round(h / 2 - 200),
+        w: 520,
+        h: 400,
+        title: "¿Cuánto nos conocemos?",
+        accent: "#e11d48",
+        bgColor: "#ffffff",
+        rewardTitle: "¡Me conoces mejor que nadie! 💖",
+        rewardMessage: "Gracias por cada momento juntos. ¡Te amo infinito!",
+        questions: defaultQuizQuestions(),
+      };
+    } else if (type === "puzzle") {
+      el = {
+        ...el,
+        x: Math.round(w / 2 - 205),
+        y: Math.round(h / 2 - 210),
+        w: 410,
+        h: 420,
+        src: "",
+        title: "Arma nuestra foto 💖",
+        gridSize: 3,
+        mode: "swap",
+        accent: "#e11d48",
+        revealMessage: "¡Lo armaste, mi amor! Eres mi pieza favorita ✨",
+      };
     } else if (type === "shape") {
       el = {
         ...el,
@@ -792,6 +841,8 @@ export class DayCanvasEditor {
           <button type="button" class="add-el-btn" data-add="video"><span class="ic">🎬</span>Video</button>
           <button type="button" class="add-el-btn" data-add="embed"><span class="ic">🎧</span>Spotify / YT</button>
           <button type="button" class="add-el-btn" data-add="coupon"><span class="ic">🎟️</span>Cupón Amor</button>
+          <button type="button" class="add-el-btn" data-add="quiz"><span class="ic">💘</span>Quiz Pareja</button>
+          <button type="button" class="add-el-btn" data-add="puzzle"><span class="ic">🧩</span>Puzzle 3D</button>
           <button type="button" class="add-el-btn" data-add="shape"><span class="ic">▢</span>Tarjeta / Forma</button>
         </div>
 
@@ -1212,6 +1263,8 @@ export class DayCanvasEditor {
       voice: "Nota de Voz",
       embed: "Spotify / YouTube",
       coupon: "Cupón de Amor",
+      quiz: "Quiz de Pareja 💘",
+      puzzle: "Puzzle 3D de Foto 🧩",
       sticker: "Sticker",
       shape: "Forma / Tarjeta",
     };
@@ -1438,6 +1491,121 @@ export class DayCanvasEditor {
         <div class="field">
           <label>Fondo del Cupón (RGB)</label>
           ${rgbTriggerHtml("prop-bg-rgb", el.bgColor || "#18181b", "#18181b")}
+        </div>
+      `;
+    } else if (el.type === "quiz") {
+      if (!Array.isArray(el.questions) || !el.questions.length) el.questions = defaultQuizQuestions();
+      specificHtml = `
+        <div class="field">
+          <label>Título del Quiz</label>
+          <input class="input" id="prop-quiz-title" value="${escapeHtml(el.title || "")}" />
+        </div>
+        <div class="field">
+          <label>Color de acento (RGB)</label>
+          ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#e11d48", "#e11d48")}
+        </div>
+        <div class="field">
+          <label>Fondo de tarjeta (RGB)</label>
+          ${rgbTriggerHtml("prop-bg-rgb", el.bgColor || "#ffffff", "#ffffff")}
+        </div>
+        <div class="field">
+          <label>Título al terminar</label>
+          <input class="input" id="prop-quiz-reward-title" value="${escapeHtml(el.rewardTitle || "")}" />
+        </div>
+        <div class="field">
+          <label>Mensaje premio final</label>
+          <textarea class="textarea" id="prop-quiz-reward-msg" style="min-height:60px">${escapeHtml(
+            el.rewardMessage || ""
+          )}</textarea>
+        </div>
+
+        <hr style="border:none; border-top:1px solid var(--ui-border); margin:12px 0" />
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px">
+          <strong style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.06em">Preguntas (${
+            el.questions.length
+          })</strong>
+          <button type="button" class="btn btn-primary btn-sm" id="prop-quiz-add-q">＋ Pregunta</button>
+        </div>
+        <div id="quiz-q-editor-list" style="display:flex; flex-direction:column; gap:10px">
+          ${el.questions
+            .map((q, qi) => {
+              const opts = [0, 1, 2, 3].map((oi) => (q.options && q.options[oi]) || "");
+              return `
+              <div class="quiz-q-edit-card" data-qi="${qi}">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px">
+                  <strong style="font-size:0.74rem">Pregunta #${qi + 1}</strong>
+                  ${
+                    el.questions.length > 1
+                      ? `<button type="button" class="btn btn-danger btn-sm" data-del-qi="${qi}" style="padding:2px 7px; font-size:0.7rem">🗑</button>`
+                      : ""
+                  }
+                </div>
+                <input class="input" data-q-text="${qi}" value="${escapeHtml(
+                q.q || ""
+              )}" placeholder="Escribe la pregunta..." style="margin-bottom:6px; font-size:0.82rem" />
+                ${opts
+                  .map(
+                    (o, oi) =>
+                      `<input class="input" data-q-opt="${qi}:${oi}" value="${escapeHtml(
+                        o
+                      )}" placeholder="Opción ${String.fromCharCode(65 + oi)}" style="margin-bottom:4px; padding:6px 9px; font-size:0.78rem" />`
+                  )
+                  .join("")}
+                <select class="select" data-q-correct="${qi}" style="margin:4px 0; padding:6px 8px; font-size:0.78rem">
+                  <option value="-1" ${q.correctIndex === -1 ? "selected" : ""}>💖 Todas son correctas (romántico)</option>
+                  <option value="0" ${q.correctIndex === 0 ? "selected" : ""}>Correcta: Opción A</option>
+                  <option value="1" ${q.correctIndex === 1 ? "selected" : ""}>Correcta: Opción B</option>
+                  <option value="2" ${q.correctIndex === 2 ? "selected" : ""}>Correcta: Opción C</option>
+                  <option value="3" ${q.correctIndex === 3 ? "selected" : ""}>Correcta: Opción D</option>
+                </select>
+                <input class="input" data-q-fb="${qi}" value="${escapeHtml(
+                q.feedback || ""
+              )}" placeholder="Mensaje al responder..." style="padding:6px 9px; font-size:0.76rem" />
+              </div>`;
+            })
+            .join("")}
+        </div>
+      `;
+    } else if (el.type === "puzzle") {
+      specificHtml = `
+        <div class="field">
+          <label>Foto de tu pareja / pareja 📸</label>
+          <label class="btn btn-primary btn-sm" style="width:100%; cursor:pointer">
+            📸 Subir foto para Puzzle 3D
+            <input type="file" id="prop-puzzle-upload" accept="image/*" style="display:none" />
+          </label>
+          ${el.src ? `<small style="color:#e11d48">✓ Foto lista para el puzzle 3D</small>` : ""}
+        </div>
+        <div class="field">
+          <label>Título del Puzzle</label>
+          <input class="input" id="prop-puzzle-title" value="${escapeHtml(el.title || "")}" />
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px">
+          <div class="field">
+            <label>Dificultad</label>
+            <select class="select" id="prop-puzzle-grid">
+              <option value="2" ${(el.gridSize || 3) === 2 ? "selected" : ""}>2×2 (Fácil)</option>
+              <option value="3" ${(el.gridSize || 3) === 3 ? "selected" : ""}>3×3 (Ideal)</option>
+              <option value="4" ${(el.gridSize || 3) === 4 ? "selected" : ""}>4×4 (Reto)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Modo de juego</label>
+            <select class="select" id="prop-puzzle-mode">
+              <option value="swap" ${(el.mode || "swap") === "swap" ? "selected" : ""}>Intercambiar 3D</option>
+              <option value="slide" ${el.mode === "slide" ? "selected" : ""}>Deslizar piezas</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Mensaje secreto al completarlo ✨</label>
+          <textarea class="textarea" id="prop-puzzle-msg" style="min-height:64px">${escapeHtml(
+            el.revealMessage || ""
+          )}</textarea>
+        </div>
+        <div class="field">
+          <label>Color de acento (RGB)</label>
+          ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#e11d48", "#e11d48")}
         </div>
       `;
     } else if (el.type === "sticker") {
@@ -1965,6 +2133,111 @@ export class DayCanvasEditor {
       this.markDirty(false);
     });
 
+    // Quiz bindings
+    bind("#prop-quiz-title", "input", (e) => {
+      el.title = e.target.value;
+      this.renderBoard();
+      this.markDirty(false);
+    });
+    bind("#prop-quiz-title", "change", () => this.markDirty(true));
+    bind("#prop-quiz-reward-title", "input", (e) => {
+      el.rewardTitle = e.target.value;
+      this.markDirty(false);
+    });
+    bind("#prop-quiz-reward-msg", "input", (e) => {
+      el.rewardMessage = e.target.value;
+      this.markDirty(false);
+    });
+    bind("#prop-quiz-add-q", "click", () => {
+      el.questions.push({
+        q: "Nueva pregunta sobre nosotros...",
+        options: ["Opción A", "Opción B", "Opción C", "Opción D"],
+        correctIndex: -1,
+        feedback: "¡Me encanta esa respuesta! 💖",
+      });
+      this.renderBoard();
+      this.renderRightPanel();
+      this.markDirty(true);
+    });
+    this.rightMount.querySelectorAll("[data-del-qi]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        el.questions.splice(Number(btn.dataset.delQi), 1);
+        this.renderBoard();
+        this.renderRightPanel();
+        this.markDirty(true);
+      });
+    });
+    this.rightMount.querySelectorAll("[data-q-text]").forEach((inp) => {
+      inp.addEventListener("input", (e) => {
+        const qi = Number(inp.dataset.qText);
+        if (el.questions[qi]) el.questions[qi].q = e.target.value;
+        this.renderBoard();
+        this.markDirty(false);
+      });
+      inp.addEventListener("change", () => this.markDirty(true));
+    });
+    this.rightMount.querySelectorAll("[data-q-opt]").forEach((inp) => {
+      inp.addEventListener("input", (e) => {
+        const [qi, oi] = inp.dataset.qOpt.split(":").map(Number);
+        if (el.questions[qi]) {
+          if (!Array.isArray(el.questions[qi].options)) el.questions[qi].options = ["", "", "", ""];
+          el.questions[qi].options[oi] = e.target.value;
+        }
+        this.renderBoard();
+        this.markDirty(false);
+      });
+      inp.addEventListener("change", () => this.markDirty(true));
+    });
+    this.rightMount.querySelectorAll("[data-q-correct]").forEach((sel) => {
+      sel.addEventListener("change", (e) => {
+        const qi = Number(sel.dataset.qCorrect);
+        if (el.questions[qi]) el.questions[qi].correctIndex = Number(e.target.value);
+        this.renderBoard();
+        this.markDirty(true);
+      });
+    });
+    this.rightMount.querySelectorAll("[data-q-fb]").forEach((inp) => {
+      inp.addEventListener("input", (e) => {
+        const qi = Number(inp.dataset.qFb);
+        if (el.questions[qi]) el.questions[qi].feedback = e.target.value;
+        this.markDirty(false);
+      });
+      inp.addEventListener("change", () => this.markDirty(true));
+    });
+
+    // Puzzle 3D bindings
+    bind("#prop-puzzle-upload", "change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const uploaded = await this.onUploadFile(file, "image");
+      if (uploaded) {
+        el.src = uploaded.url;
+        this.renderBoard();
+        this.renderRightPanel();
+        this.markDirty(true);
+      }
+    });
+    bind("#prop-puzzle-title", "input", (e) => {
+      el.title = e.target.value;
+      this.renderBoard();
+      this.markDirty(false);
+    });
+    bind("#prop-puzzle-grid", "change", (e) => {
+      el.gridSize = Number(e.target.value);
+      this.renderBoard();
+      this.markDirty(true);
+    });
+    bind("#prop-puzzle-mode", "change", (e) => {
+      el.mode = e.target.value;
+      this.renderBoard();
+      this.markDirty(true);
+    });
+    bind("#prop-puzzle-msg", "input", (e) => {
+      el.revealMessage = e.target.value;
+      this.markDirty(false);
+    });
+    bind("#prop-puzzle-msg", "change", () => this.markDirty(true));
+
     // Sticker
     this.rightMount.querySelectorAll("[data-pick-st]").forEach((b) => {
       b.addEventListener("click", () => {
@@ -2072,6 +2345,28 @@ export class DayCanvasEditor {
             ${d.coverImage ? `<button type="button" class="btn btn-danger btn-sm" id="door-cover-clear">×</button>` : ""}
           </div>
         </div>
+
+        ${
+          this.day.interactions && Object.keys(this.day.interactions).length
+            ? `
+          <hr style="border:none; border-top:1px solid var(--ui-border); margin:16px 0" />
+          <h4 class="section-title">Resultados de Juegos 💖</h4>
+          ${Object.values(this.day.interactions)
+            .map((it) =>
+              it.type === "quiz"
+                ? `<div style="padding:10px 12px; border-radius:12px; background:#fff1f5; border:1px solid #fecdd3; margin-bottom:8px; font-size:0.8rem">
+                    <strong>💘 ${escapeHtml(it.title || "Quiz")}</strong><br/>
+                    Puntaje: <strong>${it.score} / ${it.total}</strong>
+                  </div>`
+                : `<div style="padding:10px 12px; border-radius:12px; background:#f5f3ff; border:1px solid #ddd6fe; margin-bottom:8px; font-size:0.8rem">
+                    <strong>🧩 ${escapeHtml(it.title || "Puzzle 3D")}</strong><br/>
+                    ¡Completado en <strong>${it.moves || 0} movimientos</strong>!
+                  </div>`
+            )
+            .join("")}
+        `
+            : ""
+        }
 
         ${
           this.day.reaction

@@ -17,6 +17,15 @@ from typing import Any, Dict, Optional
 
 from aiohttp import web
 
+from crypto_utils import (
+    decrypt_bytes,
+    decrypt_str,
+    encrypt_bytes,
+    encrypt_str,
+    init_crypto,
+    sign_calendar_unlock_token,
+    verify_calendar_unlock_token,
+)
 from db import DBConnection, USE_POSTGRES, init_schema, is_unique_violation, open_db
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -29,8 +38,55 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 SESSION_COOKIE = "lumina_session"
+UNLOCK_COOKIE = "ihgl_unlock"
 SESSION_TTL = 60 * 60 * 24 * 30  # 30 days
 MAX_UPLOAD_BYTES = 60 * 1024 * 1024  # 60 MB
+
+# In-memory brute-force rate limiter (per IP + scope)
+_RATE_BUCKETS: Dict[str, list[float]] = {}
+RATE_WINDOW_SEC = 300
+RATE_MAX_FAILS = 15
+
+
+def get_client_ip(request: web.Request) -> str:
+    fwd = request.headers.get("X-Forwarded-For", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.remote or "local"
+
+
+def is_rate_limited(request: web.Request, scope: str) -> bool:
+    key = f"{scope}:{get_client_ip(request)}"
+    now = time.time()
+    hits = [t for t in _RATE_BUCKETS.get(key, []) if now - t < RATE_WINDOW_SEC]
+    _RATE_BUCKETS[key] = hits
+    return len(hits) >= RATE_MAX_FAILS
+
+
+def record_auth_failure(request: web.Request, scope: str) -> None:
+    key = f"{scope}:{get_client_ip(request)}"
+    now = time.time()
+    hits = [t for t in _RATE_BUCKETS.get(key, []) if now - t < RATE_WINDOW_SEC]
+    hits.append(now)
+    _RATE_BUCKETS[key] = hits
+
+
+def is_https_request(request: web.Request) -> bool:
+    return request.scheme == "https" or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+
+def dump_json_enc(obj: Any) -> str:
+    return encrypt_str(json.dumps(obj, ensure_ascii=False)) or ""
+
+
+def load_json_enc(raw: Optional[str], default: Any = None) -> Any:
+    if not raw:
+        return default
+    try:
+        plain = decrypt_str(raw)
+        return json.loads(plain)
+    except Exception:
+        return default
 
 ALLOWED_MIME_PREFIXES = ("image/", "audio/", "video/")
 ALLOWED_EXTENSIONS = {
@@ -168,6 +224,7 @@ def default_calendar_settings(title: str, recipient: str, sender: str) -> Dict[s
         "shuffleDoors": False,
         "effectType": "snow",
         "effectIntensity": 45,
+        "giftAnimation": "gift-box-3d",  # gift-box-3d | hearts-3d | envelope-3d | none
         "unlockMode": "december",  # "december" (strict date-lock) or "all"
         "lockedMessage": "¡Sin hacer trampa, mi amor! Esta sorpresa se desbloquea el {day} de diciembre.",
         "bgMusicUrl": "",
@@ -410,7 +467,7 @@ def ensure_days_for_calendar(
                 INSERT INTO days (calendar_id, day_number, door_json, canvas_json, updated_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (calendar_id, num, json.dumps(door), json.dumps(canvas), now),
+                (calendar_id, num, dump_json_enc(door), dump_json_enc(canvas), now),
             )
 
 
@@ -483,6 +540,7 @@ async def api_register(request: web.Request) -> web.Response:
         token,
         max_age=SESSION_TTL,
         httponly=True,
+        secure=is_https_request(request),
         samesite="Lax",
         path="/",
     )
@@ -490,6 +548,11 @@ async def api_register(request: web.Request) -> web.Response:
 
 
 async def api_login(request: web.Request) -> web.Response:
+    if is_rate_limited(request, "login"):
+        return web.json_response(
+            {"error": "Demasiados intentos fallidos. Espera unos minutos e intenta de nuevo."},
+            status=429,
+        )
     try:
         data = await request.json()
     except Exception:
@@ -504,6 +567,7 @@ async def api_login(request: web.Request) -> web.Response:
             "SELECT * FROM users WHERE LOWER(username) = LOWER(?)", (username,)
         ).fetchone()
         if not row or not verify_password(password, row["password_hash"], row["salt"]):
+            record_auth_failure(request, "login")
             return web.json_response(
                 {"error": "Usuario o contraseña incorrectos."}, status=401
             )
@@ -529,6 +593,7 @@ async def api_login(request: web.Request) -> web.Response:
         token,
         max_age=SESSION_TTL,
         httponly=True,
+        secure=is_https_request(request),
         samesite="Lax",
         path="/",
     )
@@ -575,7 +640,7 @@ async def api_list_calendars(request: web.Request) -> web.Response:
         ).fetchall()
         calendars = []
         for r in rows:
-            settings = json.loads(r["settings_json"])
+            settings = load_json_enc(r["settings_json"], {})
             calendars.append(
                 {
                     "id": r["id"],
@@ -633,7 +698,7 @@ async def api_create_calendar(request: web.Request) -> web.Response:
             INSERT INTO calendars (user_id, slug, title, settings_json, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (user["id"], slug, title, json.dumps(settings), now, now),
+            (user["id"], slug, title, dump_json_enc(settings), now, now),
         )
         ensure_days_for_calendar(conn, cal_id, total_days, recipient, sender)
         conn.commit()
@@ -667,7 +732,7 @@ async def api_get_calendar(request: web.Request) -> web.Response:
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
 
-        settings = json.loads(cal["settings_json"])
+        settings = load_json_enc(cal["settings_json"], {})
         total_days = int(settings.get("totalDays", 24))
         ensure_days_for_calendar(
             conn,
@@ -680,7 +745,7 @@ async def api_get_calendar(request: web.Request) -> web.Response:
 
         days_rows = conn.execute(
             """
-            SELECT day_number, door_json, canvas_json, opened_at, reaction_json, redeemed_coupons_json, updated_at
+            SELECT day_number, door_json, canvas_json, opened_at, reaction_json, redeemed_coupons_json, interactions_json, updated_at
             FROM days
             WHERE calendar_id = ? AND day_number <= ?
             ORDER BY day_number ASC
@@ -691,11 +756,12 @@ async def api_get_calendar(request: web.Request) -> web.Response:
         days = [
             {
                 "day_number": r["day_number"],
-                "door": json.loads(r["door_json"]),
-                "canvas": json.loads(r["canvas_json"]),
+                "door": load_json_enc(r["door_json"], {}),
+                "canvas": load_json_enc(r["canvas_json"], {}),
                 "opened_at": r["opened_at"],
-                "reaction": json.loads(r["reaction_json"]) if r["reaction_json"] else None,
-                "redeemed_coupons": json.loads(r["redeemed_coupons_json"] or "[]"),
+                "reaction": load_json_enc(r["reaction_json"], None),
+                "redeemed_coupons": load_json_enc(r["redeemed_coupons_json"], []),
+                "interactions": load_json_enc(r["interactions_json"], {}),
                 "updated_at": r["updated_at"],
             }
             for r in days_rows
@@ -735,7 +801,7 @@ async def api_update_calendar(request: web.Request) -> web.Response:
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
 
-        settings = json.loads(cal["settings_json"])
+        settings = load_json_enc(cal["settings_json"], {})
         prev_pin = (settings.get("pinCode") or "").strip() or "teamo24"
         incoming_settings = data.get("settings")
         if isinstance(incoming_settings, dict):
@@ -756,7 +822,7 @@ async def api_update_calendar(request: web.Request) -> web.Response:
             SET title = ?, settings_json = ?, updated_at = ?
             WHERE id = ?
             """,
-            (title, json.dumps(settings), now, cal_id),
+            (title, dump_json_enc(settings), now, cal_id),
         )
         ensure_days_for_calendar(
             conn,
@@ -823,8 +889,8 @@ async def api_update_day(request: web.Request) -> web.Response:
         if not row:
             return web.json_response({"error": "Día no encontrado."}, status=404)
 
-        door = data.get("door") if isinstance(data.get("door"), dict) else json.loads(row["door_json"])
-        canvas = data.get("canvas") if isinstance(data.get("canvas"), dict) else json.loads(row["canvas_json"])
+        door = data.get("door") if isinstance(data.get("door"), dict) else load_json_enc(row["door_json"], {})
+        canvas = data.get("canvas") if isinstance(data.get("canvas"), dict) else load_json_enc(row["canvas_json"], {})
         now = int(time.time())
 
         conn.execute(
@@ -833,7 +899,7 @@ async def api_update_day(request: web.Request) -> web.Response:
             SET door_json = ?, canvas_json = ?, updated_at = ?
             WHERE calendar_id = ? AND day_number = ?
             """,
-            (json.dumps(door), json.dumps(canvas), now, cal_id, day_number),
+            (dump_json_enc(door), dump_json_enc(canvas), now, cal_id, day_number),
         )
         conn.execute("UPDATE calendars SET updated_at = ? WHERE id = ?", (now, cal_id))
         conn.commit()
@@ -856,7 +922,7 @@ async def api_reset_calendar_progress(request: web.Request) -> web.Response:
         conn.execute(
             """
             UPDATE days
-            SET opened_at = NULL, reaction_json = NULL, redeemed_coupons_json = '[]'
+            SET opened_at = NULL, reaction_json = NULL, redeemed_coupons_json = '[]', interactions_json = '{}'
             WHERE calendar_id = ?
             """,
             (cal_id,),
@@ -947,7 +1013,8 @@ async def api_upload_media(request: web.Request) -> web.Response:
 
     media_kind = custom_kind if custom_kind in {"image", "audio", "video", "voice"} else infer_media_kind(mime_type, ext)
     now = int(time.time())
-    blob_bytes = dest_path.read_bytes() if USE_POSTGRES else None
+    # Always store encrypted blob in DB (for PostgreSQL persistence & privacy at rest)
+    blob_bytes = encrypt_bytes(dest_path.read_bytes()) if USE_POSTGRES else None
 
     conn = get_db()
     try:
@@ -1030,23 +1097,53 @@ async def api_delete_media(request: web.Request) -> web.Response:
         conn.close()
 
 
+def _has_media_access(request: web.Request, media_row: Any, conn: DBConnection) -> bool:
+    """Verify requester either owns the file or holds a valid signed calendar-unlock cookie."""
+    current_user = get_current_user(request)
+    if current_user and current_user["id"] == media_row["user_id"]:
+        return True
+
+    unlock_tok = request.cookies.get(UNLOCK_COOKIE)
+    if not unlock_tok:
+        return False
+
+    cals = conn.execute(
+        "SELECT id, settings_json FROM calendars WHERE user_id = ?", (media_row["user_id"],)
+    ).fetchall()
+    for cal in cals:
+        s = load_json_enc(cal["settings_json"], {})
+        pin = (s.get("pinCode") or "").strip() or "teamo24"
+        if verify_calendar_unlock_token(unlock_tok, cal["id"], pin):
+            return True
+    return False
+
+
 async def serve_upload(request: web.Request) -> web.StreamResponse:
     filename = Path(request.match_info["filename"]).name
     file_path = (UPLOADS_DIR / filename).resolve()
     if not str(file_path).startswith(str(UPLOADS_DIR.resolve())):
         raise web.HTTPNotFound()
 
-    # If local disk was wiped (e.g. Render redeploy), restore file transparently from PostgreSQL BYTEA
-    if not file_path.is_file():
-        conn = get_db()
-        try:
-            row = conn.execute(
-                "SELECT data_blob FROM media_files WHERE filename = ?", (filename,)
-            ).fetchone()
-            if row and row["data_blob"]:
-                file_path.write_bytes(bytes(row["data_blob"]))
-        finally:
-            conn.close()
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT user_id, calendar_id, data_blob FROM media_files WHERE filename = ?",
+            (filename,),
+        ).fetchone()
+        if not row:
+            raise web.HTTPNotFound()
+        if not _has_media_access(request, row, conn):
+            return web.json_response(
+                {"error": "Archivo privado. Debes desbloquear el calendario con su contraseña."},
+                status=403,
+            )
+        # If local disk was wiped (e.g. Render redeploy), restore decrypted bytes transparently
+        if not file_path.is_file() and row["data_blob"]:
+            plain_bytes = decrypt_bytes(bytes(row["data_blob"]))
+            if plain_bytes is not None:
+                file_path.write_bytes(plain_bytes)
+    finally:
+        conn.close()
 
     if not file_path.is_file():
         raise web.HTTPNotFound()
@@ -1070,7 +1167,7 @@ async def serve_upload(request: web.Request) -> web.StreamResponse:
                 "Content-Range": f"bytes {start}-{end}/{file_size}",
                 "Accept-Ranges": "bytes",
                 "Content-Length": str(length),
-                "Cache-Control": "public, max-age=86400",
+                "Cache-Control": "private, max-age=3600",
             },
         )
         await resp.prepare(request)
@@ -1091,7 +1188,7 @@ async def serve_upload(request: web.Request) -> web.StreamResponse:
         headers={
             "Content-Type": mime_type,
             "Accept-Ranges": "bytes",
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": "private, max-age=3600",
         },
     )
     return resp
@@ -1134,6 +1231,13 @@ def is_day_unlocked_server(day_number: int, settings: Dict[str, Any], request: w
 
 async def api_public_calendar(request: web.Request) -> web.Response:
     slug = request.match_info["slug"]
+    provided_pin = request.headers.get("X-Calendar-Pin", "").strip()
+
+    if provided_pin and is_rate_limited(request, f"pin:{slug}"):
+        return web.json_response(
+            {"error": "Demasiados intentos de contraseña. Espera unos minutos."},
+            status=429,
+        )
 
     conn = get_db()
     try:
@@ -1141,12 +1245,14 @@ async def api_public_calendar(request: web.Request) -> web.Response:
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
 
-        settings = json.loads(cal["settings_json"])
+        settings = load_json_enc(cal["settings_json"], {})
         current_user = get_current_user(request)
         is_owner = bool(current_user and current_user["id"] == cal["user_id"])
 
         # Mandatory password gate for every shared link (/c/<slug>)
         if not check_public_pin(request, settings):
+            if provided_pin:
+                record_auth_failure(request, f"pin:{slug}")
             return web.json_response(
                 {
                     "lockedByPin": True,
@@ -1161,7 +1267,7 @@ async def api_public_calendar(request: web.Request) -> web.Response:
         total_days = int(settings.get("totalDays", 24))
         days_rows = conn.execute(
             """
-            SELECT day_number, door_json, canvas_json, opened_at, reaction_json, redeemed_coupons_json
+            SELECT day_number, door_json, canvas_json, opened_at, reaction_json, redeemed_coupons_json, interactions_json
             FROM days
             WHERE calendar_id = ? AND day_number <= ?
             ORDER BY day_number ASC
@@ -1175,16 +1281,17 @@ async def api_public_calendar(request: web.Request) -> web.Response:
             days.append(
                 {
                     "day_number": r["day_number"],
-                    "door": json.loads(r["door_json"]),
-                    "canvas": json.loads(r["canvas_json"]) if unlocked else None,
+                    "door": load_json_enc(r["door_json"], {}),
+                    "canvas": load_json_enc(r["canvas_json"], None) if unlocked else None,
                     "locked": not unlocked,
                     "opened_at": r["opened_at"] if unlocked else None,
-                    "reaction": json.loads(r["reaction_json"]) if (unlocked and r["reaction_json"]) else None,
-                    "redeemed_coupons": json.loads(r["redeemed_coupons_json"] or "[]") if unlocked else [],
+                    "reaction": load_json_enc(r["reaction_json"], None) if unlocked else None,
+                    "redeemed_coupons": load_json_enc(r["redeemed_coupons_json"], []) if unlocked else [],
+                    "interactions": load_json_enc(r["interactions_json"], {}) if unlocked else {},
                 }
             )
 
-        return web.json_response(
+        resp = web.json_response(
             {
                 "lockedByPin": False,
                 "isOwner": is_owner,
@@ -1197,6 +1304,19 @@ async def api_public_calendar(request: web.Request) -> web.Response:
                 "days": days,
             }
         )
+        # Issue signed HttpOnly cookie so private /uploads/* media loads seamlessly without leaking publicly
+        pin_secret = (settings.get("pinCode") or "").strip() or "teamo24"
+        unlock_token = sign_calendar_unlock_token(cal["id"], pin_secret)
+        resp.set_cookie(
+            UNLOCK_COOKIE,
+            unlock_token,
+            max_age=86400 * 7,
+            httponly=True,
+            secure=is_https_request(request),
+            samesite="Lax",
+            path="/",
+        )
+        return resp
     finally:
         conn.close()
 
@@ -1210,7 +1330,7 @@ async def api_public_open_day(request: web.Request) -> web.Response:
         cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
-        settings = json.loads(cal["settings_json"])
+        settings = load_json_enc(cal["settings_json"], {})
         if not check_public_pin(request, settings):
             return web.json_response({"error": "Contraseña requerida."}, status=403)
         if not is_day_unlocked_server(day_number, settings, request):
@@ -1249,7 +1369,7 @@ async def api_public_react_day(request: web.Request) -> web.Response:
         cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
-        settings = json.loads(cal["settings_json"])
+        settings = load_json_enc(cal["settings_json"], {})
         if not check_public_pin(request, settings):
             return web.json_response({"error": "Contraseña requerida."}, status=403)
         if not is_day_unlocked_server(day_number, settings, request):
@@ -1259,7 +1379,7 @@ async def api_public_react_day(request: web.Request) -> web.Response:
             )
         conn.execute(
             "UPDATE days SET reaction_json = ? WHERE calendar_id = ? AND day_number = ?",
-            (json.dumps(reaction), cal["id"], day_number),
+            (dump_json_enc(reaction), cal["id"], day_number),
         )
         conn.commit()
         return web.json_response({"ok": True, "reaction": reaction})
@@ -1284,7 +1404,7 @@ async def api_public_redeem_coupon(request: web.Request) -> web.Response:
         cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
         if not cal:
             return web.json_response({"error": "Calendario no encontrado."}, status=404)
-        settings = json.loads(cal["settings_json"])
+        settings = load_json_enc(cal["settings_json"], {})
         if not check_public_pin(request, settings):
             return web.json_response({"error": "Contraseña requerida."}, status=403)
         if not is_day_unlocked_server(day_number, settings, request):
@@ -1299,12 +1419,12 @@ async def api_public_redeem_coupon(request: web.Request) -> web.Response:
         if not row:
             return web.json_response({"error": "Día no encontrado."}, status=404)
 
-        redeemed = json.loads(row["redeemed_coupons_json"] or "[]")
+        redeemed = load_json_enc(row["redeemed_coupons_json"], [])
         if coupon_id not in redeemed:
             redeemed.append(coupon_id)
         conn.execute(
             "UPDATE days SET redeemed_coupons_json = ? WHERE calendar_id = ? AND day_number = ?",
-            (json.dumps(redeemed), cal["id"], day_number),
+            (dump_json_enc(redeemed), cal["id"], day_number),
         )
         conn.commit()
         return web.json_response({"ok": True, "redeemed_coupons": redeemed})
@@ -1312,10 +1432,83 @@ async def api_public_redeem_coupon(request: web.Request) -> web.Response:
         conn.close()
 
 
+async def api_public_interact_day(request: web.Request) -> web.Response:
+    """Save interactive element completions (couple quiz results & 3D photo puzzle completions)."""
+    slug = request.match_info["slug"]
+    day_number = int(request.match_info["day_number"])
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    element_id = (data.get("elementId") or "").strip()[:80]
+    payload = data.get("result")
+    if not element_id or not isinstance(payload, dict):
+        return web.json_response({"error": "Datos de interacción inválidos."}, status=400)
+
+    conn = get_db()
+    try:
+        cal = conn.execute("SELECT id, settings_json FROM calendars WHERE slug = ?", (slug,)).fetchone()
+        if not cal:
+            return web.json_response({"error": "Calendario no encontrado."}, status=404)
+        settings = load_json_enc(cal["settings_json"], {})
+        if not check_public_pin(request, settings):
+            return web.json_response({"error": "Contraseña requerida."}, status=403)
+        if not is_day_unlocked_server(day_number, settings, request):
+            return web.json_response(
+                {"error": f"Esta sorpresa se desbloquea el {day_number} de diciembre."},
+                status=403,
+            )
+        row = conn.execute(
+            "SELECT interactions_json FROM days WHERE calendar_id = ? AND day_number = ?",
+            (cal["id"], day_number),
+        ).fetchone()
+        if not row:
+            return web.json_response({"error": "Día no encontrado."}, status=404)
+
+        interactions = load_json_enc(row["interactions_json"], {})
+        if not isinstance(interactions, dict):
+            interactions = {}
+        interactions[element_id] = {**payload, "at": int(time.time())}
+        conn.execute(
+            "UPDATE days SET interactions_json = ? WHERE calendar_id = ? AND day_number = ?",
+            (dump_json_enc(interactions), cal["id"], day_number),
+        )
+        conn.commit()
+        return web.json_response({"ok": True, "interactions": interactions})
+    finally:
+        conn.close()
+
+
 async def api_health(request: web.Request) -> web.Response:
     return web.json_response(
-        {"status": "ok", "app": "ihavegotlove", "datastore": "postgresql" if USE_POSTGRES else "sqlite"}
+        {
+            "status": "ok",
+            "app": "ihavegotlove",
+            "datastore": "postgresql" if USE_POSTGRES else "sqlite",
+            "encryption": "fernet-aes-hmac",
+        }
     )
+
+
+async def serve_robots(request: web.Request) -> web.Response:
+    return web.Response(text="User-agent: *\nDisallow: /\n", content_type="text/plain")
+
+
+@web.middleware
+async def security_headers_middleware(request: web.Request, handler):
+    try:
+        resp = await handler(request)
+    except web.HTTPException as exc:
+        resp = exc
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("X-Robots-Tag", "noindex, nofollow, noarchive")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), geolocation=()")
+    if request.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "private, no-store")
+    return resp
 
 
 # ---------------------------------------------------------------------------
@@ -1327,8 +1520,12 @@ async def serve_index(request: web.Request) -> web.FileResponse:
 
 
 def create_app() -> web.Application:
+    init_crypto(DATA_DIR)
     init_db()
-    app = web.Application(client_max_size=MAX_UPLOAD_BYTES + 2 * 1024 * 1024)
+    app = web.Application(
+        client_max_size=MAX_UPLOAD_BYTES + 2 * 1024 * 1024,
+        middlewares=[security_headers_middleware],
+    )
 
     # Auth
     app.router.add_post("/api/auth/register", api_register)
@@ -1356,9 +1553,11 @@ def create_app() -> web.Application:
     app.router.add_post("/api/public/{slug}/days/{day_number}/open", api_public_open_day)
     app.router.add_post("/api/public/{slug}/days/{day_number}/react", api_public_react_day)
     app.router.add_post("/api/public/{slug}/days/{day_number}/redeem", api_public_redeem_coupon)
+    app.router.add_post("/api/public/{slug}/days/{day_number}/interact", api_public_interact_day)
 
-    # Healthcheck
+    # Healthcheck & Privacy robots.txt
     app.router.add_get("/health", api_health)
+    app.router.add_get("/robots.txt", serve_robots)
 
     # Static assets & SPA fallback
     app.router.add_static("/static", STATIC_DIR, show_index=False)

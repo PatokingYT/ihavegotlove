@@ -135,6 +135,9 @@ def init_schema(sqlite_path: Path) -> None:
             ]
             for st in stmts:
                 db.execute(st)
+            # Non-destructive additive migrations for existing PostgreSQL databases
+            db.execute("ALTER TABLE days ADD COLUMN IF NOT EXISTS interactions_json TEXT NOT NULL DEFAULT '{}'")
+            db.execute("ALTER TABLE media_files ADD COLUMN IF NOT EXISTS data_blob BYTEA")
             db.commit()
         else:
             db._conn.executescript(
@@ -175,6 +178,7 @@ def init_schema(sqlite_path: Path) -> None:
                     opened_at INTEGER,
                     reaction_json TEXT,
                     redeemed_coupons_json TEXT NOT NULL DEFAULT '[]',
+                    interactions_json TEXT NOT NULL DEFAULT '{}',
                     updated_at INTEGER NOT NULL,
                     UNIQUE (calendar_id, day_number),
                     FOREIGN KEY (calendar_id) REFERENCES calendars(id) ON DELETE CASCADE
@@ -196,6 +200,13 @@ def init_schema(sqlite_path: Path) -> None:
                 );
                 """
             )
+            # Non-destructive additive migrations for existing SQLite databases (zero data loss!)
+            day_cols = {r["name"] for r in db.execute("PRAGMA table_info(days)").fetchall()}
+            if "interactions_json" not in day_cols:
+                db.execute("ALTER TABLE days ADD COLUMN interactions_json TEXT NOT NULL DEFAULT '{}'")
+            media_cols = {r["name"] for r in db.execute("PRAGMA table_info(media_files)").fetchall()}
+            if "data_blob" not in media_cols:
+                db.execute("ALTER TABLE media_files ADD COLUMN data_blob BLOB")
             db.commit()
     finally:
         db.close()

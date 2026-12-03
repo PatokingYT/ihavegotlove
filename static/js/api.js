@@ -38,13 +38,14 @@ export const api = {
   listCalendars: () => request("/api/calendars"),
   createCalendar: (payload) => request("/api/calendars", { method: "POST", body: payload }),
   getCalendar: (id) => request(`/api/calendars/${id}`),
-  updateCalendar: (id, payload) => request(`/api/calendars/${id}`, { method: "PUT", body: payload }),
+  updateCalendar: (id, payload, opts = {}) =>
+    request(`/api/calendars/${id}`, { method: "PUT", body: payload, ...opts }),
   deleteCalendar: (id) => request(`/api/calendars/${id}`, { method: "DELETE" }),
   resetProgress: (id) => request(`/api/calendars/${id}/reset-progress`, { method: "POST" }),
 
   // Days
-  updateDay: (calId, dayNum, payload) =>
-    request(`/api/calendars/${calId}/days/${dayNum}`, { method: "PUT", body: payload }),
+  updateDay: (calId, dayNum, payload, opts = {}) =>
+    request(`/api/calendars/${calId}/days/${dayNum}`, { method: "PUT", body: payload, ...opts }),
 
   // Media
   listMedia: () => request("/api/media"),
@@ -78,5 +79,11 @@ export const api = {
       method: "POST",
       headers: { ...tzHeader(), ...(pin ? { "X-Calendar-Pin": pin } : {}) },
       body: { couponId },
+    }),
+  interactPublicDay: (slug, dayNum, payload, pin = "") =>
+    request(`/api/public/${encodeURIComponent(slug)}/days/${dayNum}/interact`, {
+      method: "POST",
+      headers: { ...tzHeader(), ...(pin ? { "X-Calendar-Pin": pin } : {}) },
+      body: payload,
     }),
 };

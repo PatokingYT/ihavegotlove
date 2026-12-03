@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server.py .
 COPY db.py .
+COPY crypto_utils.py .
 COPY static ./static
 
 ENV HOST=0.0.0.0
