@@ -211,6 +211,14 @@ def init_schema(sqlite_path: Path) -> None:
                     created_at BIGINT NOT NULL
                 )
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS media_chunks (
+                    media_id INTEGER NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
+                    chunk_index INTEGER NOT NULL,
+                    chunk_blob BYTEA NOT NULL,
+                    PRIMARY KEY (media_id, chunk_index)
+                )
+                """,
             ]
             for st in stmts:
                 db.execute(st)
@@ -276,6 +284,14 @@ def init_schema(sqlite_path: Path) -> None:
                     created_at INTEGER NOT NULL,
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
                     FOREIGN KEY (calendar_id) REFERENCES calendars(id) ON DELETE SET NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS media_chunks (
+                    media_id INTEGER NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    chunk_blob BLOB NOT NULL,
+                    PRIMARY KEY (media_id, chunk_index),
+                    FOREIGN KEY (media_id) REFERENCES media_files(id) ON DELETE CASCADE
                 );
                 """
             )

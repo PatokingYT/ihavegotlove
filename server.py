@@ -3,6 +3,8 @@ Lumina Adviento — Full-Stack Customizable Romantic Advent Calendar Server
 Backend built with aiohttp + SQLite3 + secure PBKDF2 authentication + Range-enabled media streaming.
 """
 
+import asyncio
+import gc
 import hashlib
 import hmac
 import json
@@ -49,7 +51,8 @@ RATE_MAX_FAILS = 15
 
 # Lightweight in-memory media owner cache (reduces PostgreSQL connections on image/GIF loads)
 _MEDIA_OWNER_CACHE: Dict[str, int] = {}
-MAX_DB_BLOB_BYTES = 18 * 1024 * 1024  # 18 MB safe limit for PostgreSQL BYTEA on free tier
+MAX_DB_BLOB_BYTES = 25 * 1024 * 1024  # 25 MB persisted safely via 512 KB streaming chunks
+MEDIA_CHUNK_SIZE = 512 * 1024  # 512 KB per encrypted chunk (<2 MB peak RAM!)
 
 
 def get_client_ip(request: web.Request) -> str:
@@ -1038,6 +1041,107 @@ def infer_media_kind(mime_type: str, ext: str) -> str:
     return "audio"
 
 
+def _persist_media_sync(
+    user_id: int,
+    calendar_id: Optional[int],
+    safe_filename: str,
+    original_name: str,
+    mime_type: str,
+    media_kind: str,
+    size_bytes: int,
+    saved_path: Path,
+    now: int,
+) -> int:
+    """
+    Insert media metadata and stream-encrypt file into 512 KB PostgreSQL chunks
+    in a worker thread so peak RAM stays tiny (<2 MB) and aiohttp never blocks!
+    """
+    conn = get_db()
+    try:
+        if calendar_id is not None:
+            cal_ok = conn.execute(
+                "SELECT id FROM calendars WHERE id = ? AND user_id = ?",
+                (calendar_id, user_id),
+            ).fetchone()
+            if not cal_ok:
+                calendar_id = None
+
+        media_id = conn.insert_returning_id(
+            """
+            INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, data_blob, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, None, now),
+        )
+        conn.commit()
+
+        # Stream-encrypt file in 512 KB chunks for PostgreSQL persistence without OOM spikes
+        if USE_POSTGRES and size_bytes <= MAX_DB_BLOB_BYTES:
+            try:
+                idx = 0
+                with saved_path.open("rb") as f:
+                    while True:
+                        raw_chunk = f.read(MEDIA_CHUNK_SIZE)
+                        if not raw_chunk:
+                            break
+                        enc_chunk = encrypt_bytes(raw_chunk)
+                        del raw_chunk
+                        conn.execute(
+                            "INSERT INTO media_chunks (media_id, chunk_index, chunk_blob) VALUES (?, ?, ?)",
+                            (media_id, idx, enc_chunk),
+                        )
+                        del enc_chunk
+                        conn.commit()
+                        idx += 1
+            except Exception as chunk_exc:
+                # Non-fatal: file is already safely written to disk & metadata saved!
+                print(f"[upload] Chunked DB persistence warning ({safe_filename}): {chunk_exc}")
+                try:
+                    conn._conn.rollback()
+                except Exception:
+                    pass
+            finally:
+                gc.collect()
+
+        return media_id
+    finally:
+        conn.close()
+
+
+def _restore_media_from_db_sync(media_id: int, legacy_blob: Any, file_path: Path) -> bool:
+    """Restore a media file from 512 KB encrypted chunks (or legacy data_blob) off the event loop."""
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path = file_path.with_suffix(file_path.suffix + ".part")
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            "SELECT chunk_index, chunk_blob FROM media_chunks WHERE media_id = ? ORDER BY chunk_index ASC",
+            (media_id,),
+        ).fetchall()
+        if rows:
+            with tmp_path.open("wb") as out:
+                for r in rows:
+                    plain = decrypt_bytes(bytes(r["chunk_blob"]))
+                    if plain:
+                        out.write(plain)
+            tmp_path.replace(file_path)
+            return True
+
+        if legacy_blob:
+            plain_bytes = decrypt_bytes(bytes(legacy_blob))
+            if plain_bytes is not None:
+                tmp_path.write_bytes(plain_bytes)
+                tmp_path.replace(file_path)
+                return True
+        return False
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        print(f"[serve_upload] restore warning: {exc}")
+        return False
+    finally:
+        conn.close()
+
+
 async def api_upload_media(request: web.Request) -> web.Response:
     user = require_user(request)
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1123,59 +1227,26 @@ async def api_upload_media(request: web.Request) -> web.Response:
     )
     now = int(time.time())
 
-    # Encrypt blob for PostgreSQL persistence (only when within safe memory size)
-    blob_bytes = None
-    if USE_POSTGRES and size_bytes <= MAX_DB_BLOB_BYTES:
-        try:
-            blob_bytes = encrypt_bytes(saved_tmp.read_bytes())
-        except Exception as exc:
-            print(f"[upload] encrypt_bytes warning: {exc}")
-            blob_bytes = None
-
-    conn = get_db()
     try:
-        # Validate calendar_id belongs to user so FK constraint never triggers a 500
-        if calendar_id is not None:
-            cal_ok = conn.execute(
-                "SELECT id FROM calendars WHERE id = ? AND user_id = ?",
-                (calendar_id, user["id"]),
-            ).fetchone()
-            if not cal_ok:
-                calendar_id = None
-
-        try:
-            media_id = conn.insert_returning_id(
-                """
-                INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, data_blob, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (user["id"], calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, blob_bytes, now),
-            )
-            conn.commit()
-        except Exception as db_exc:
-            # If PostgreSQL rejected a large BYTEA blob, rollback and store metadata so upload still succeeds!
-            print(f"[upload] DB insert with blob failed ({db_exc}), retrying without blob...")
-            try:
-                conn._conn.rollback()
-            except Exception:
-                pass
-            media_id = conn.insert_returning_id(
-                """
-                INSERT INTO media_files (user_id, calendar_id, filename, original_name, mime_type, media_kind, size_bytes, data_blob, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (user["id"], calendar_id, safe_filename, original_name, mime_type, media_kind, size_bytes, None, now),
-            )
-            conn.commit()
+        media_id = await asyncio.to_thread(
+            _persist_media_sync,
+            user["id"],
+            calendar_id,
+            safe_filename,
+            original_name,
+            mime_type,
+            media_kind,
+            size_bytes,
+            saved_tmp,
+            now,
+        )
     except Exception as exc:
         saved_tmp.unlink(missing_ok=True)
         print(f"[upload] Fatal DB error: {type(exc).__name__}: {exc}")
         return web.json_response(
-            {"error": f"Error al guardar en base de datos: {type(exc).__name__}"},
+            {"error": f"Error al guardar archivo ({type(exc).__name__}): {exc}"},
             status=500,
         )
-    finally:
-        conn.close()
 
     if len(_MEDIA_OWNER_CACHE) > 1000:
         _MEDIA_OWNER_CACHE.clear()
@@ -1282,10 +1353,12 @@ async def serve_upload(request: web.Request) -> web.StreamResponse:
     authorized = bool(current_user and cached_owner and current_user["id"] == cached_owner and file_path.is_file())
 
     if not authorized:
+        media_id = None
+        legacy_blob = None
         conn = get_db()
         try:
             row = conn.execute(
-                "SELECT user_id, calendar_id, data_blob FROM media_files WHERE filename = ?",
+                "SELECT id, user_id, calendar_id, data_blob FROM media_files WHERE filename = ?",
                 (filename,),
             ).fetchone()
             if not row:
@@ -1296,14 +1369,14 @@ async def serve_upload(request: web.Request) -> web.StreamResponse:
                     {"error": "Archivo privado. Debes desbloquear el calendario con su contraseña."},
                     status=403,
                 )
-            # If local disk was wiped (e.g. Render redeploy), restore decrypted bytes transparently
-            if not file_path.is_file() and row["data_blob"]:
-                UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-                plain_bytes = decrypt_bytes(bytes(row["data_blob"]))
-                if plain_bytes is not None:
-                    file_path.write_bytes(plain_bytes)
+            media_id = row["id"]
+            legacy_blob = row["data_blob"]
         finally:
             conn.close()
+
+        # If local disk was wiped (e.g. Render redeploy), restore decrypted chunks off event loop
+        if not file_path.is_file() and media_id is not None:
+            await asyncio.to_thread(_restore_media_from_db_sync, media_id, legacy_blob, file_path)
 
     if not file_path.is_file():
         raise web.HTTPNotFound()
@@ -1640,7 +1713,7 @@ async def api_public_interact_day(request: web.Request) -> web.Response:
         conn.close()
 
 
-APP_VERSION = "v2.3.0"
+APP_VERSION = "v2.3.1"
 
 async def api_health(request: web.Request) -> web.Response:
     return web.json_response(

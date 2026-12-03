@@ -18,7 +18,7 @@ import {
 } from "./themes.js?v=2.3.0";
 import { applyCalendarTheme, mountPublicViewer } from "./viewer.js?v=2.3.0";
 
-export const APP_VERSION = "v2.3.0";
+export const APP_VERSION = "v2.3.1";
 
 function openCreditsModal(toast) {
   document.getElementById("credits-modal-overlay")?.remove();
