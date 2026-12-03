@@ -1508,6 +1508,8 @@ async def security_headers_middleware(request: web.Request, handler):
     resp.headers.setdefault("Permissions-Policy", "camera=(), geolocation=()")
     if request.path.startswith("/api/"):
         resp.headers.setdefault("Cache-Control", "private, no-store")
+    elif request.path.startswith("/static/") or request.path == "/" or request.path.startswith(("/studio/", "/c/")):
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
     return resp
 
 
