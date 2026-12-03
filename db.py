@@ -1,13 +1,17 @@
 """
 Dual-backend persistent datastore for ihavegotlove:
-- Uses PostgreSQL (psycopg3) when DATABASE_URL is configured (e.g. Render / Railway / Supabase / Neon).
+- Uses PostgreSQL (psycopg3) when DATABASE_URL is configured (Render / Railway / Supabase / Neon).
+- Includes automatic transient DNS retry + Render cross-region external hostname fallback
+  so short internal Render hostnames (dpg-...) never fail with Name or service not known!
 - Falls back to local SQLite3 when DATABASE_URL is not set (local development).
 """
 
 import os
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
+from urllib.parse import urlparse, urlunparse
 
 DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
 USE_POSTGRES = DATABASE_URL.startswith(("postgres://", "postgresql://"))
@@ -15,6 +19,9 @@ USE_POSTGRES = DATABASE_URL.startswith(("postgres://", "postgresql://"))
 if USE_POSTGRES:
     import psycopg
     from psycopg.rows import dict_row
+
+_RENDER_REGIONS = ("oregon", "virginia", "ohio", "frankfurt", "singapore")
+_RESOLVED_PG_DSN: Optional[str] = None
 
 
 class DBConnection:
@@ -48,12 +55,83 @@ class DBConnection:
         self._conn.close()
 
 
+def _normalize_dsn(raw_dsn: str) -> str:
+    if raw_dsn.startswith("postgres://"):
+        return "postgresql://" + raw_dsn[len("postgres://"):]
+    return raw_dsn
+
+
+def _render_external_candidates(dsn: str) -> list[str]:
+    """If DSN uses a short Render internal hostname (dpg-... without dots), generate external TLS candidates."""
+    parsed = urlparse(dsn)
+    host = parsed.hostname or ""
+    if not host.startswith("dpg-") or "." in host:
+        return []
+
+    candidates = []
+    for region in _RENDER_REGIONS:
+        ext_host = f"{host}.{region}-postgres.render.com"
+        # Rebuild netloc preserving userinfo and port
+        userinfo = ""
+        if parsed.username:
+            userinfo = parsed.username
+            if parsed.password is not None:
+                userinfo += f":{parsed.password}"
+            userinfo += "@"
+        port = f":{parsed.port}" if parsed.port else ""
+        netloc = f"{userinfo}{ext_host}{port}"
+        query = parsed.query
+        if "sslmode=" not in query:
+            query = f"{query}&sslmode=require" if query else "sslmode=require"
+        candidates.append(urlunparse(parsed._replace(netloc=netloc, query=query)))
+    return candidates
+
+
+def _connect_postgres() -> Any:
+    global _RESOLVED_PG_DSN
+    base_dsn = _normalize_dsn(DATABASE_URL)
+
+    # 1. Try cached working DSN first (with brief retry for transient hiccups)
+    primary = _RESOLVED_PG_DSN or base_dsn
+    last_err: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            return psycopg.connect(primary, row_factory=dict_row, connect_timeout=6)
+        except Exception as exc:
+            last_err = exc
+            if attempt < 2:
+                time.sleep(0.35 * (attempt + 1))
+
+    # 2. If cached DSN failed, reset cache and try base_dsn once
+    if _RESOLVED_PG_DSN and _RESOLVED_PG_DSN != base_dsn:
+        _RESOLVED_PG_DSN = None
+        try:
+            conn = psycopg.connect(base_dsn, row_factory=dict_row, connect_timeout=6)
+            _RESOLVED_PG_DSN = base_dsn
+            return conn
+        except Exception as exc:
+            last_err = exc
+
+    # 3. If short Render internal hostname failed DNS resolution, probe external regional TLS hostnames
+    err_str = str(last_err or "").lower()
+    if "resolve" in err_str or "name or service" in err_str or "nodename" in err_str or "timeout" in err_str:
+        for cand in _render_external_candidates(base_dsn):
+            try:
+                conn = psycopg.connect(cand, row_factory=dict_row, connect_timeout=5)
+                _RESOLVED_PG_DSN = cand
+                print("[db] Connected via Render external Postgres fallback.")
+                return conn
+            except Exception as exc:
+                last_err = exc
+
+    if last_err:
+        raise last_err
+    raise RuntimeError("No se pudo conectar a PostgreSQL.")
+
+
 def open_db(sqlite_path: Path) -> DBConnection:
     if USE_POSTGRES:
-        dsn = DATABASE_URL
-        if dsn.startswith("postgres://"):
-            dsn = "postgresql://" + dsn[len("postgres://"):]
-        conn = psycopg.connect(dsn, row_factory=dict_row)
+        conn = _connect_postgres()
         return DBConnection(conn, is_pg=True)
 
     conn = sqlite3.connect(sqlite_path)
@@ -114,6 +192,7 @@ def init_schema(sqlite_path: Path) -> None:
                     opened_at BIGINT,
                     reaction_json TEXT,
                     redeemed_coupons_json TEXT NOT NULL DEFAULT '[]',
+                    interactions_json TEXT NOT NULL DEFAULT '{}',
                     updated_at BIGINT NOT NULL,
                     UNIQUE (calendar_id, day_number)
                 )
