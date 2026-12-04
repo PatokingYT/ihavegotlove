@@ -12,10 +12,19 @@ import {
   getDayTemplates,
   isLightHex,
   uid,
-} from "./themes.js?v=2.3.0";
-import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.3.0";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.3.0";
-import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.3.0";
+} from "./themes.js?v=2.4.0";
+import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.4.0";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.4.0";
+import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.4.0";
+import {
+  BUTTON_3D_STYLES,
+  CHROME_STICKER_PACK,
+  HEART_3D_SHAPES,
+  getChromeSvg,
+  openMiniCardPopup,
+  renderButton3DElement,
+  renderHeart3DElement,
+} from "./chrome3d.js?v=2.4.0";
 
 export function escapeHtml(str) {
   return String(str ?? "")
@@ -353,10 +362,18 @@ export function renderCanvasElementDOM(el, options = {}) {
     inner.style.height = "100%";
     inner.style.display = "grid";
     inner.style.placeItems = "center";
-    inner.style.fontSize = `${Math.min(el.w, el.h) * 0.78}px`;
-    inner.style.lineHeight = "1";
-    inner.textContent = el.sticker || "✨";
+    if (el.chromeShape) {
+      inner.innerHTML = getChromeSvg(el.chromeShape, el.accent || "#c084fc");
+    } else {
+      inner.style.fontSize = `${Math.min(el.w, el.h) * 0.78}px`;
+      inner.style.lineHeight = "1";
+      inner.textContent = el.sticker || "✨";
+    }
     wrapper.appendChild(inner);
+  } else if (el.type === "button3d") {
+    wrapper.appendChild(renderButton3DElement(el, { editable }));
+  } else if (el.type === "heart3d") {
+    wrapper.appendChild(renderHeart3DElement(el, { editable }));
   } else if (el.type === "quiz") {
     wrapper.appendChild(
       renderQuizElement(el, {
@@ -699,6 +716,44 @@ export class DayCanvasEditor {
         h: 76,
         sticker: "✨",
       };
+    } else if (type === "button3d") {
+      el = {
+        ...el,
+        x: Math.round(w / 2 - 155),
+        y: Math.round(h / 2 - 30),
+        w: 310,
+        h: 60,
+        label: "Abrir cartita secreta ✦",
+        buttonStyle: "liquid-glass",
+        chromeIcon: "chrome-heart",
+        accent: "#c084fc",
+        textColor: "#ffffff",
+        cardTheme: "liquid-glass-dark",
+        cardBadge: "✦ CARTITA SECRETA ✦",
+        cardTitle: "Un pequeño secreto para ti",
+        cardMessage: "Cada momento a tu lado brilla más que mil estrellas. Te amo infinito ♥",
+        cardSignature: `Con amor, ${this.calendar.settings.senderName || "yo"}`,
+        cardImage: "",
+      };
+    } else if (type === "heart3d") {
+      el = {
+        ...el,
+        x: Math.round(w / 2 - 155),
+        y: Math.round(h / 2 - 190),
+        w: 310,
+        h: 380,
+        chromeShape: "chrome-heart",
+        cardTheme: "liquid-glass-dark",
+        accent: "#c084fc",
+        badge: "✦ CHROME HEART 3D ✦",
+        frontTitle: `Para ${this.calendar.settings.recipientName || "ti"}`,
+        frontHint: "Toca la carta para voltear ↻",
+        backBadge: "♥ MI CORAZÓN ♥",
+        backTitle: "Un mensaje desde mi corazón",
+        backMessage: "Gracias por iluminar mi vida con tu sonrisa. Eres lo mejor que me ha pasado.",
+        backSignature: `Siempre tuyo, ${this.calendar.settings.senderName || "yo"} ♥`,
+        backImage: "",
+      };
     } else if (type === "quiz") {
       el = {
         ...el,
@@ -840,9 +895,11 @@ export class DayCanvasEditor {
           <button type="button" class="add-el-btn" data-add="voice"><span class="ic">🎙️</span>Nota de Voz</button>
           <button type="button" class="add-el-btn" data-add="video"><span class="ic">🎬</span>Video</button>
           <button type="button" class="add-el-btn" data-add="embed"><span class="ic">🎧</span>Spotify / YT</button>
-          <button type="button" class="add-el-btn" data-add="coupon"><span class="ic">🎟️</span>Cupón Amor</button>
+          <button type="button" class="add-el-btn" data-add="button3d"><span class="ic">💎</span>Botón 3D</button>
+          <button type="button" class="add-el-btn" data-add="heart3d"><span class="ic">🪩</span>Carta 3D</button>
           <button type="button" class="add-el-btn" data-add="quiz"><span class="ic">💘</span>Quiz Pareja</button>
           <button type="button" class="add-el-btn" data-add="puzzle"><span class="ic">🧩</span>Puzzle 3D</button>
+          <button type="button" class="add-el-btn" data-add="coupon"><span class="ic">🎟️</span>Cupón Amor</button>
           <button type="button" class="add-el-btn" data-add="shape"><span class="ic">▢</span>Tarjeta / Forma</button>
         </div>
 
@@ -958,14 +1015,33 @@ export class DayCanvasEditor {
       });
     } else if (this.leftTab === "stickers") {
       body.innerHTML = `
+        <h4 class="section-title">🪩 Esculturas Liquid Chrome 3D</h4>
+        <div class="chrome-sticker-grid">
+          ${CHROME_STICKER_PACK.map(
+            (cs) => `
+            <button type="button" class="chrome-sticker-btn" data-chrome-st="${cs.id}" title="${escapeHtml(cs.name)}">
+              ${getChromeSvg(cs.id, "#c084fc")}
+            </button>`
+          ).join("")}
+        </div>
         <h4 class="section-title">Stickers Románticos</h4>
         <div class="sticker-grid">
           ${STICKER_PACK.map((s) => `<button type="button" class="sticker-btn" data-st="${s}">${s}</button>`).join("")}
         </div>
       `;
+      body.querySelectorAll("[data-chrome-st]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.addElement("sticker", {
+            chromeShape: btn.dataset.chromeSt,
+            accent: "#c084fc",
+            w: 112,
+            h: 112,
+          });
+        });
+      });
       body.querySelectorAll("[data-st]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          this.addElement("sticker", { sticker: btn.dataset.st });
+          this.addElement("sticker", { sticker: btn.dataset.st, chromeShape: "" });
         });
       });
     }
@@ -1263,9 +1339,11 @@ export class DayCanvasEditor {
       voice: "Nota de Voz",
       embed: "Spotify / YouTube",
       coupon: "Cupón de Amor",
+      button3d: "Botón 3D Liquid Glass 💎",
+      heart3d: "Carta Corazón 3D Chrome 🪩",
       quiz: "Quiz de Pareja 💘",
       puzzle: "Puzzle 3D de Foto 🧩",
-      sticker: "Sticker",
+      sticker: "Sticker / Chrome 3D",
       shape: "Forma / Tarjeta",
     };
 
@@ -1493,6 +1571,157 @@ export class DayCanvasEditor {
           ${rgbTriggerHtml("prop-bg-rgb", el.bgColor || "#18181b", "#18181b")}
         </div>
       `;
+    } else if (el.type === "button3d") {
+      specificHtml = `
+        <div style="margin-bottom:12px">
+          <button type="button" class="btn btn-primary btn-sm" id="prop-btn3d-test" style="width:100%">
+            👁️ Probar cartita emergente 3D
+          </button>
+        </div>
+        <div class="field">
+          <label>Texto del botón 3D</label>
+          <input class="input" id="prop-btn3d-label" value="${escapeHtml(el.label || "")}" />
+        </div>
+        <div class="field">
+          <label>Acabado 3D</label>
+          <select class="select" id="prop-btn3d-style">
+            ${BUTTON_3D_STYLES.map(
+              (st) =>
+                `<option value="${st.id}" ${(el.buttonStyle || "liquid-glass") === st.id ? "selected" : ""}>${escapeHtml(
+                  st.name
+                )}</option>`
+            ).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label>Ícono Chrome 3D</label>
+          <select class="select" id="prop-btn3d-icon">
+            <option value="none" ${el.chromeIcon === "none" ? "selected" : ""}>Sin ícono</option>
+            ${CHROME_STICKER_PACK.map(
+              (cs) =>
+                `<option value="${cs.id}" ${(el.chromeIcon || "chrome-heart") === cs.id ? "selected" : ""}>${escapeHtml(
+                  cs.name
+                )}</option>`
+            ).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label>Brillo / Borde (RGB)</label>
+          ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#c084fc", "#c084fc")}
+        </div>
+        <div class="field">
+          <label>Color texto del botón (RGB)</label>
+          ${rgbTriggerHtml("prop-btn3d-txtcol-rgb", el.textColor || "#ffffff", "#ffffff")}
+        </div>
+
+        <hr style="border:none; border-top:1px solid var(--ui-border); margin:14px 0" />
+        <h4 class="section-title">Cartita Pequeña al Abrir 💌</h4>
+        <div class="field">
+          <label>Estilo de la cartita</label>
+          <select class="select" id="prop-btn3d-cardtheme">
+            <option value="liquid-glass-dark" ${(el.cardTheme || "liquid-glass-dark") === "liquid-glass-dark" ? "selected" : ""}>Liquid Glass Neon Oscuro</option>
+            <option value="chrome-obsidian" ${el.cardTheme === "chrome-obsidian" ? "selected" : ""}>Chrome Obsidiana Puro</option>
+            <option value="liquid-glass-white" ${el.cardTheme === "liquid-glass-white" ? "selected" : ""}>Liquid Glass Blanco Perla</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Etiqueta superior</label>
+          <input class="input" id="prop-btn3d-badge" value="${escapeHtml(el.cardBadge || "")}" />
+        </div>
+        <div class="field">
+          <label>Título de la cartita</label>
+          <input class="input" id="prop-btn3d-title" value="${escapeHtml(el.cardTitle || "")}" />
+        </div>
+        <div class="field">
+          <label>Mensaje de la cartita</label>
+          <textarea class="textarea" id="prop-btn3d-msg">${escapeHtml(el.cardMessage || "")}</textarea>
+        </div>
+        <div class="field">
+          <label>Firma</label>
+          <input class="input" id="prop-btn3d-sign" value="${escapeHtml(el.cardSignature || "")}" />
+        </div>
+        <div class="field">
+          <label>Foto / GIF dentro de la cartita (opcional)</label>
+          <div style="display:flex; gap:6px">
+            <label class="btn btn-glass btn-sm" style="flex:1; cursor:pointer">
+              📸 Subir foto / GIF
+              <input type="file" id="prop-btn3d-img" accept="image/*,.gif" style="display:none" />
+            </label>
+            ${el.cardImage ? `<button type="button" class="btn btn-danger btn-sm" id="prop-btn3d-img-clear">×</button>` : ""}
+          </div>
+        </div>
+      `;
+    } else if (el.type === "heart3d") {
+      specificHtml = `
+        <div style="margin-bottom:12px">
+          <button type="button" class="btn btn-primary btn-sm" id="prop-heart3d-flip" style="width:100%">
+            🔄 ${el._previewBack ? "Ver Frente (Escultura 3D)" : "Voltear para ver Reverso (Carta)"}
+          </button>
+        </div>
+        <div class="field">
+          <label>Escultura Liquid Chrome 3D</label>
+          <select class="select" id="prop-heart3d-shape">
+            ${HEART_3D_SHAPES.map(
+              (sh) =>
+                `<option value="${sh.id}" ${(el.chromeShape || "chrome-heart") === sh.id ? "selected" : ""}>${escapeHtml(
+                  sh.name
+                )}</option>`
+            ).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label>Estilo de Cristal</label>
+          <select class="select" id="prop-heart3d-theme">
+            <option value="liquid-glass-dark" ${(el.cardTheme || "liquid-glass-dark") === "liquid-glass-dark" ? "selected" : ""}>Liquid Glass Neon Oscuro</option>
+            <option value="chrome-obsidian" ${el.cardTheme === "chrome-obsidian" ? "selected" : ""}>Chrome Obsidiana Puro</option>
+            <option value="liquid-glass-white" ${el.cardTheme === "liquid-glass-white" ? "selected" : ""}>Liquid Glass Blanco Perla</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Luz / Reflejo (RGB)</label>
+          ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#c084fc", "#c084fc")}
+        </div>
+
+        <hr style="border:none; border-top:1px solid var(--ui-border); margin:12px 0" />
+        <h4 class="section-title">Frente de la Carta 3D</h4>
+        <div class="field">
+          <label>Etiqueta frontal</label>
+          <input class="input" id="prop-heart3d-badge" value="${escapeHtml(el.badge || "")}" />
+        </div>
+        <div class="field">
+          <label>Título frontal</label>
+          <input class="input" id="prop-heart3d-ftitle" value="${escapeHtml(el.frontTitle || "")}" />
+        </div>
+        <div class="field">
+          <label>Texto inferior</label>
+          <input class="input" id="prop-heart3d-fhint" value="${escapeHtml(el.frontHint || "")}" />
+        </div>
+
+        <hr style="border:none; border-top:1px solid var(--ui-border); margin:12px 0" />
+        <h4 class="section-title">Reverso (Al voltear la carta) 💌</h4>
+        <div class="field">
+          <label>Título reverso</label>
+          <input class="input" id="prop-heart3d-btitle" value="${escapeHtml(el.backTitle || "")}" />
+        </div>
+        <div class="field">
+          <label>Mensaje secreto</label>
+          <textarea class="textarea" id="prop-heart3d-bmsg">${escapeHtml(el.backMessage || "")}</textarea>
+        </div>
+        <div class="field">
+          <label>Firma</label>
+          <input class="input" id="prop-heart3d-bsign" value="${escapeHtml(el.backSignature || "")}" />
+        </div>
+        <div class="field">
+          <label>Foto en el reverso (opcional)</label>
+          <div style="display:flex; gap:6px">
+            <label class="btn btn-glass btn-sm" style="flex:1; cursor:pointer">
+              📸 Subir foto
+              <input type="file" id="prop-heart3d-bimg" accept="image/*,.gif" style="display:none" />
+            </label>
+            ${el.backImage ? `<button type="button" class="btn btn-danger btn-sm" id="prop-heart3d-bimg-clear">×</button>` : ""}
+          </div>
+        </div>
+      `;
     } else if (el.type === "quiz") {
       if (!Array.isArray(el.questions) || !el.questions.length) el.questions = defaultQuizQuestions();
       specificHtml = `
@@ -1611,7 +1840,26 @@ export class DayCanvasEditor {
     } else if (el.type === "sticker") {
       specificHtml = `
         <div class="field">
-          <label>Elegir Sticker</label>
+          <label>Escultura Liquid Chrome 3D</label>
+          <div class="chrome-sticker-grid">
+            ${CHROME_STICKER_PACK.map(
+              (cs) => `
+              <button type="button" class="chrome-sticker-btn" data-pick-chrome="${cs.id}" title="${escapeHtml(cs.name)}">
+                ${getChromeSvg(cs.id, el.accent || "#c084fc")}
+              </button>`
+            ).join("")}
+          </div>
+        </div>
+        ${
+          el.chromeShape
+            ? `<div class="field">
+                <label>Brillo Chrome (RGB)</label>
+                ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#c084fc", "#c084fc")}
+              </div>`
+            : ""
+        }
+        <div class="field">
+          <label>O elegir Emoji</label>
           <div class="sticker-grid">
             ${STICKER_PACK.slice(0, 16)
               .map((s) => `<button type="button" class="sticker-btn" data-pick-st="${s}">${s}</button>`)
@@ -2238,12 +2486,125 @@ export class DayCanvasEditor {
     });
     bind("#prop-puzzle-msg", "change", () => this.markDirty(true));
 
-    // Sticker
+    // Button 3D Liquid Glass bindings
+    bind("#prop-btn3d-test", "click", () => openMiniCardPopup(el));
+    bind("#prop-btn3d-label", "input", (e) => {
+      el.label = e.target.value;
+      this.renderBoard();
+      this.markDirty(false);
+    });
+    bind("#prop-btn3d-label", "change", () => this.markDirty(true));
+    bind("#prop-btn3d-style", "change", (e) => {
+      el.buttonStyle = e.target.value;
+      if (el.buttonStyle === "white-pearl") el.textColor = "#111114";
+      else if (el.textColor === "#111114") el.textColor = "#ffffff";
+      this.renderBoard();
+      this.renderRightPanel();
+      this.markDirty(true);
+    });
+    bind("#prop-btn3d-icon", "change", (e) => {
+      el.chromeIcon = e.target.value;
+      this.renderBoard();
+      this.markDirty(true);
+    });
+    const btn3dTxtRgb = this.rightMount.querySelector("#prop-btn3d-txtcol-rgb");
+    if (btn3dTxtRgb) {
+      btn3dTxtRgb.addEventListener("click", () => {
+        openRgbPicker({
+          anchorEl: btn3dTxtRgb,
+          initialColor: el.textColor || "#ffffff",
+          title: "RGB · Texto del botón 3D",
+          onChange: (css) => {
+            el.textColor = css;
+            updateRgbTriggerVisual(btn3dTxtRgb, css);
+            this.renderBoard();
+            this.markDirty(false);
+          },
+          onCommit: () => this.markDirty(true),
+        });
+      });
+    }
+    bind("#prop-btn3d-cardtheme", "change", (e) => {
+      el.cardTheme = e.target.value;
+      this.markDirty(true);
+    });
+    bind("#prop-btn3d-badge", "input", (e) => { el.cardBadge = e.target.value; this.markDirty(false); });
+    bind("#prop-btn3d-title", "input", (e) => { el.cardTitle = e.target.value; this.markDirty(false); });
+    bind("#prop-btn3d-msg", "input", (e) => { el.cardMessage = e.target.value; this.markDirty(false); });
+    bind("#prop-btn3d-sign", "input", (e) => { el.cardSignature = e.target.value; this.markDirty(false); });
+    bind("#prop-btn3d-img", "change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const uploaded = await this.onUploadFile(file, "image");
+      if (uploaded) {
+        el.cardImage = uploaded.url;
+        this.renderRightPanel();
+        this.markDirty(true);
+      }
+    });
+    bind("#prop-btn3d-img-clear", "click", () => {
+      el.cardImage = "";
+      this.renderRightPanel();
+      this.markDirty(true);
+    });
+
+    // Heart 3D Chrome Card bindings
+    bind("#prop-heart3d-flip", "click", () => {
+      el._previewBack = !el._previewBack;
+      this.renderBoard();
+      this.renderRightPanel();
+    });
+    bind("#prop-heart3d-shape", "change", (e) => {
+      el.chromeShape = e.target.value;
+      this.renderBoard();
+      this.markDirty(true);
+    });
+    bind("#prop-heart3d-theme", "change", (e) => {
+      el.cardTheme = e.target.value;
+      this.renderBoard();
+      this.markDirty(true);
+    });
+    bind("#prop-heart3d-badge", "input", (e) => { el.badge = e.target.value; this.renderBoard(); this.markDirty(false); });
+    bind("#prop-heart3d-ftitle", "input", (e) => { el.frontTitle = e.target.value; this.renderBoard(); this.markDirty(false); });
+    bind("#prop-heart3d-fhint", "input", (e) => { el.frontHint = e.target.value; this.renderBoard(); this.markDirty(false); });
+    bind("#prop-heart3d-btitle", "input", (e) => { el.backTitle = e.target.value; this.renderBoard(); this.markDirty(false); });
+    bind("#prop-heart3d-bmsg", "input", (e) => { el.backMessage = e.target.value; this.renderBoard(); this.markDirty(false); });
+    bind("#prop-heart3d-bsign", "input", (e) => { el.backSignature = e.target.value; this.renderBoard(); this.markDirty(false); });
+    bind("#prop-heart3d-bimg", "change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const uploaded = await this.onUploadFile(file, "image");
+      if (uploaded) {
+        el.backImage = uploaded.url;
+        this.renderBoard();
+        this.renderRightPanel();
+        this.markDirty(true);
+      }
+    });
+    bind("#prop-heart3d-bimg-clear", "click", () => {
+      el.backImage = "";
+      this.renderBoard();
+      this.renderRightPanel();
+      this.markDirty(true);
+    });
+
+    // Sticker (Chrome SVG & Emoji)
+    this.rightMount.querySelectorAll("[data-pick-chrome]").forEach((b) => {
+      b.addEventListener("click", () => {
+        el.chromeShape = b.dataset.pickChrome;
+        el.sticker = "";
+        this.renderBoard();
+        this.renderRightPanel();
+        this.markDirty(true);
+      });
+    });
     this.rightMount.querySelectorAll("[data-pick-st]").forEach((b) => {
       b.addEventListener("click", () => {
         el.sticker = b.dataset.pickSt;
+        el.chromeShape = "";
         this.renderBoard();
-        this.markDirty();
+        this.renderRightPanel();
+        this.markDirty(true);
       });
     });
 

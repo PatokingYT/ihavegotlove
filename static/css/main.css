@@ -2995,6 +2995,483 @@ input[type="range"] {
   box-shadow: 0 16px 36px rgba(225, 29, 72, 0.22);
 }
 
+/* ==========================================================================
+   Liquid Chrome & Liquid Glass 3D Buttons, 3D Heart Cards & Mini-Card Popups
+   ========================================================================== */
+
+/* 3D Liquid Glass / Chrome Pill Button (`button3d`) */
+.el-btn3d {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  border: none;
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 22px;
+  font-family: var(--font-body);
+  font-weight: 600;
+  font-size: 0.94rem;
+  letter-spacing: -0.01em;
+  transition: transform 0.28s var(--spring), box-shadow 0.28s var(--spring), filter 0.2s ease;
+  transform-style: preserve-3d;
+}
+
+.el-btn3d:hover {
+  transform: perspective(600px) translateY(-3px) scale(1.02);
+}
+
+.el-btn3d:active {
+  transform: perspective(600px) translateY(1px) scale(0.97);
+}
+
+.btn3d-content {
+  position: relative;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn3d-chrome-ic {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn3d-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn3d-arrow {
+  opacity: 0.78;
+  transition: transform 0.25s var(--spring);
+}
+.el-btn3d:hover .btn3d-arrow { transform: translateX(4px); }
+
+/* Top-left crisp specular glass flare (matches Liquid Glass capsule ref!) */
+.btn3d-flare {
+  position: absolute;
+  top: -1px;
+  left: 16%;
+  width: 34%;
+  height: 4px;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0) 75%);
+  filter: blur(0.6px);
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Style 1: Apple Liquid Glass Capsule */
+.el-btn3d.style-liquid-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(215, 224, 232, 0.16) 48%,
+    rgba(160, 174, 186, 0.22) 100%
+  );
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  color: #ffffff;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.45);
+  box-shadow:
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.85),
+    inset 0 -1.5px 2px rgba(186, 230, 253, 0.45),
+    inset 2px 0 8px rgba(255, 255, 255, 0.24),
+    inset -2px 0 8px rgba(255, 255, 255, 0.24),
+    0 14px 32px rgba(0, 0, 0, 0.28),
+    0 0 18px color-mix(in srgb, var(--lg-accent, #c084fc) 22%, transparent);
+}
+
+/* Style 2: Mirror Liquid Chrome Mercury */
+.el-btn3d.style-chrome-mercury {
+  background: linear-gradient(
+    135deg,
+    #f8fafc 0%,
+    #cbd5e1 18%,
+    #27272f 42%,
+    #ffffff 55%,
+    #52525b 74%,
+    #e4e4e7 90%,
+    #18181b 100%
+  );
+  background-size: 200% 200%;
+  color: #ffffff;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.9),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.55),
+    0 14px 34px rgba(0, 0, 0, 0.36);
+  animation: chromeShimmer 5.5s ease-in-out infinite;
+}
+
+@keyframes chromeShimmer {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+/* Style 3: Obsidian Neon Prism Glass (Image 5 aesthetic!) */
+.el-btn3d.style-neon-glass {
+  background: linear-gradient(
+    135deg,
+    rgba(16, 14, 24, 0.86) 0%,
+    color-mix(in srgb, var(--lg-accent, #a855f7) 26%, rgba(16, 14, 24, 0.86)) 55%,
+    rgba(10, 10, 16, 0.92) 100%
+  );
+  backdrop-filter: blur(18px);
+  color: #ffffff;
+  border: 1.5px solid color-mix(in srgb, var(--lg-accent, #a855f7) 75%, #ffffff);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.55),
+    0 0 26px color-mix(in srgb, var(--lg-accent, #a855f7) 48%, transparent),
+    0 12px 28px rgba(0, 0, 0, 0.42);
+}
+
+/* Style 4: White Pearl Liquid Glass */
+.el-btn3d.style-white-pearl {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(241, 242, 248, 0.78) 55%,
+    rgba(228, 230, 240, 0.88) 100%
+  );
+  backdrop-filter: blur(16px);
+  color: #111114;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 0 2px 3px #ffffff,
+    inset 0 -2px 5px rgba(17, 17, 24, 0.08),
+    0 12px 28px rgba(17, 17, 24, 0.12),
+    0 0 0 1px rgba(17, 17, 24, 0.06);
+}
+
+/* Luminous Edge Corner Flares (Image 5 signature glow!) */
+.lg-corner-flare {
+  position: absolute;
+  width: 110px;
+  height: 110px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0%, var(--lg-accent, #a855f7) 32%, transparent 72%);
+  filter: blur(12px);
+  opacity: 0.72;
+  pointer-events: none;
+  z-index: 1;
+}
+.lg-corner-flare.top-right { top: -46px; right: -42px; }
+.lg-corner-flare.bottom-left { bottom: -48px; left: -44px; opacity: 0.55; }
+
+/* 3D Liquid Chrome Heart Flip Card (`heart3d`) */
+.el-heart3d-scene {
+  width: 100%;
+  height: 100%;
+  perspective: 1100px;
+  cursor: pointer;
+}
+
+.heart3d-flipper {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.82s var(--spring);
+}
+
+.el-heart3d-scene.is-flipped .heart3d-flipper {
+  transform: rotateY(180deg);
+}
+
+.heart3d-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 24px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 20px 18px;
+  gap: 8px;
+}
+
+.heart3d-back {
+  transform: rotateY(180deg);
+}
+
+/* Liquid Glass Dark / Neon / Obsidian Card Theme (Image 5) */
+.theme-liquid-glass-dark .heart3d-face,
+.minicard3d-panel.theme-liquid-glass-dark {
+  background: linear-gradient(
+    140deg,
+    rgba(22, 18, 34, 0.84) 0%,
+    color-mix(in srgb, var(--lg-accent, #a855f7) 20%, rgba(12, 12, 20, 0.9)) 48%,
+    rgba(8, 8, 14, 0.92) 100%
+  );
+  backdrop-filter: blur(22px) saturate(150%);
+  color: #f8fafc;
+  border: 1.5px solid color-mix(in srgb, var(--lg-accent, #a855f7) 62%, rgba(255, 255, 255, 0.7));
+  box-shadow:
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.48),
+    0 22px 54px rgba(0, 0, 0, 0.5),
+    0 0 38px color-mix(in srgb, var(--lg-accent, #a855f7) 34%, transparent);
+}
+
+/* Liquid Glass Pure Obsidian Chrome */
+.theme-chrome-obsidian .heart3d-face,
+.minicard3d-panel.theme-chrome-obsidian {
+  background: linear-gradient(155deg, #15151a 0%, #09090c 58%, #1a1a22 100%);
+  color: #f8fafc;
+  border: 1.5px solid rgba(255, 255, 255, 0.36);
+  box-shadow:
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.52),
+    0 24px 58px rgba(0, 0, 0, 0.62);
+}
+
+/* Liquid Glass White Pearl */
+.theme-liquid-glass-white .heart3d-face,
+.minicard3d-panel.theme-liquid-glass-white {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(244, 245, 252, 0.82) 55%,
+    rgba(255, 255, 255, 0.95) 100%
+  );
+  backdrop-filter: blur(22px);
+  color: #111114;
+  border: 1.5px solid color-mix(in srgb, var(--lg-accent, #e11d48) 38%, #ffffff);
+  box-shadow:
+    inset 0 2px 3px #ffffff,
+    0 22px 52px rgba(17, 17, 24, 0.14),
+    0 0 32px color-mix(in srgb, var(--lg-accent, #e11d48) 18%, transparent);
+}
+
+/* Diagonal Glass Reflection Streak */
+.heart3d-face::before,
+.minicard3d-panel::before {
+  content: "";
+  position: absolute;
+  inset: -40% -20%;
+  background: linear-gradient(
+    122deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.16) 46%,
+    rgba(255, 255, 255, 0.04) 52%,
+    transparent 60%
+  );
+  pointer-events: none;
+  z-index: 1;
+}
+
+.heart3d-face > *:not(.lg-corner-flare) { position: relative; z-index: 3; }
+
+.heart3d-tag {
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.heart3d-sculpture {
+  width: 126px;
+  height: 126px;
+  margin: 4px 0;
+  animation: floatGentle 3.8s ease-in-out infinite;
+}
+
+.heart3d-front-title,
+.heart3d-back-title {
+  font-family: var(--font-display);
+  font-size: 1.32rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.heart3d-front-hint {
+  font-size: 0.74rem;
+  opacity: 0.72;
+  margin-top: 2px;
+}
+
+.heart3d-back-photo {
+  width: 100%;
+  max-height: 112px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.heart3d-back-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.heart3d-back-msg {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  opacity: 0.92;
+  white-space: pre-line;
+  overflow-y: auto;
+  max-height: 150px;
+}
+
+.heart3d-back-sign {
+  font-family: "Dancing Script", cursive;
+  font-size: 1.45rem;
+  margin-top: auto;
+  color: var(--lg-accent, #c084fc);
+}
+
+/* Floating 3D Mini-Card Popup ("Cartita Pequeña") */
+.minicard3d-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 420;
+  background: rgba(8, 8, 14, 0.62);
+  backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: fadeInBackdrop 0.24s ease;
+  transition: opacity 0.25s ease;
+}
+
+.minicard3d-overlay.leaving { opacity: 0; }
+
+.minicard3d-panel {
+  width: 100%;
+  max-width: 400px;
+  border-radius: 28px;
+  padding: 26px 24px 28px;
+  position: relative;
+  overflow: hidden;
+  text-align: center;
+  animation: miniCardPop 0.44s var(--spring);
+}
+
+@keyframes miniCardPop {
+  from { opacity: 0; transform: perspective(900px) rotateX(18deg) scale(0.84) translateY(24px); }
+  to { opacity: 1; transform: perspective(900px) rotateX(0) scale(1) translateY(0); }
+}
+
+.minicard3d-panel > *:not(.lg-corner-flare) { position: relative; z-index: 3; }
+
+.minicard3d-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  position: relative;
+  margin-bottom: 10px;
+}
+
+.minicard3d-emblem {
+  width: 78px;
+  height: 78px;
+  animation: floatGentle 3.5s ease-in-out infinite;
+}
+
+.minicard3d-close {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.12);
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 0.84rem;
+}
+
+.minicard3d-badge {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  margin-bottom: 10px;
+}
+
+.minicard3d-title {
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  margin: 0 0 12px;
+  line-height: 1.18;
+}
+
+.minicard3d-photo {
+  width: 100%;
+  max-height: 200px;
+  border-radius: 16px;
+  overflow: hidden;
+  margin-bottom: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.minicard3d-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.minicard3d-body {
+  font-size: 0.94rem;
+  line-height: 1.65;
+  margin: 0 0 16px;
+  opacity: 0.92;
+  white-space: pre-line;
+}
+
+.minicard3d-sign {
+  font-family: "Dancing Script", cursive;
+  font-size: 1.65rem;
+  color: var(--lg-accent, #c084fc);
+}
+
+/* Chrome Sticker Picker Tiles */
+.chrome-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.chrome-sticker-btn {
+  border: 1px solid #27272f;
+  background: radial-gradient(circle at 30% 25%, #23232c, #0b0b0f);
+  border-radius: 12px;
+  padding: 10px;
+  height: 74px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: transform 0.22s var(--spring), border-color 0.18s ease, box-shadow 0.22s ease;
+}
+
+.chrome-sticker-btn:hover {
+  transform: translateY(-2px) scale(1.04);
+  border-color: #c084fc;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
+}
+
 /* Mobile Studio Bottom Navigation Bar (hidden on desktop) */
 .mobile-studio-bar {
   display: none;

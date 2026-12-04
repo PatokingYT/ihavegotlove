@@ -1713,7 +1713,7 @@ async def api_public_interact_day(request: web.Request) -> web.Response:
         conn.close()
 
 
-APP_VERSION = "v2.3.1"
+APP_VERSION = "v2.4.0"
 
 async def api_health(request: web.Request) -> web.Response:
     return web.json_response(

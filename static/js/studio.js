@@ -3,9 +3,9 @@
  * Ultra-Customizable Global Studio + Canva Day Editor Shell.
  */
 
-import { api } from "./api.js?v=2.3.0";
-import { DayCanvasEditor, escapeHtml } from "./canvasEditor.js?v=2.3.0";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.3.0";
+import { api } from "./api.js?v=2.4.0";
+import { DayCanvasEditor, escapeHtml } from "./canvasEditor.js?v=2.4.0";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.4.0";
 import {
   CURSOR_TRAIL_OPTIONS,
   DOOR_STYLES,
@@ -15,10 +15,10 @@ import {
   QUICK_TEXT_COLORS,
   ROMANTIC_THEMES,
   TITLE_EFFECT_OPTIONS,
-} from "./themes.js?v=2.3.0";
-import { applyCalendarTheme, mountPublicViewer } from "./viewer.js?v=2.3.0";
+} from "./themes.js?v=2.4.0";
+import { applyCalendarTheme, mountPublicViewer } from "./viewer.js?v=2.4.0";
 
-export const APP_VERSION = "v2.3.1";
+export const APP_VERSION = "v2.4.0";
 
 function openCreditsModal(toast) {
   document.getElementById("credits-modal-overlay")?.remove();
@@ -2042,6 +2042,7 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
                 const couponCount = els.filter((e) => e.type === "coupon").length;
                 const quizCount = els.filter((e) => e.type === "quiz").length;
                 const puzzleCount = els.filter((e) => e.type === "puzzle").length;
+                const chrome3dCount = els.filter((e) => e.type === "button3d" || e.type === "heart3d").length;
                 return `
                 <div class="studio-day-tile" data-open-day="${d.day_number}">
                   <div style="display:flex; align-items:center; justify-content:space-between">
@@ -2053,6 +2054,7 @@ export async function mountStudioView({ root, calendarId, user, onNavigate, toas
                   </div>
                   <div class="studio-day-badges">
                     <span>✦ ${els.length}</span>
+                    ${chrome3dCount ? `<span>💎 3D</span>` : ""}
                     ${imgCount ? `<span>📸 ${imgCount}</span>` : ""}
                     ${audioCount ? `<span>🎵 ${audioCount}</span>` : ""}
                     ${quizCount ? `<span>💘 Quiz</span>` : ""}

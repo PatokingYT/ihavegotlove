@@ -5,10 +5,10 @@
  * animated 3D doors, Canva day modal, love coupon redemption, and reactions.
  */
 
-import { api } from "./api.js?v=2.3.0";
-import { escapeHtml, renderReadOnlyCanvas } from "./canvasEditor.js?v=2.3.0";
-import { attachSpringTilt, getParticles, startTypewriter } from "./particles.js?v=2.3.0";
-import { FONT_OPTIONS, isLightHex } from "./themes.js?v=2.3.0";
+import { api } from "./api.js?v=2.4.0";
+import { escapeHtml, renderReadOnlyCanvas } from "./canvasEditor.js?v=2.4.0";
+import { attachSpringTilt, getParticles, startTypewriter } from "./particles.js?v=2.4.0";
+import { FONT_OPTIONS, isLightHex } from "./themes.js?v=2.4.0";
 
 function fontStack(fontName, defaultFallback = "Georgia, serif") {
   const found = FONT_OPTIONS.find((f) => f.name === fontName);
