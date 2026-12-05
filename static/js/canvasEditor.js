@@ -12,10 +12,10 @@ import {
   getDayTemplates,
   isLightHex,
   uid,
-} from "./themes.js?v=2.5.1";
-import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.5.1";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.5.1";
-import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.5.1";
+} from "./themes.js?v=2.6.0";
+import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.6.0";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.6.0";
+import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.6.0";
 import {
   BUTTON_3D_STYLES,
   CHROME_STICKER_PACK,
@@ -24,8 +24,8 @@ import {
   openMiniCardPopup,
   renderButton3DElement,
   renderHeart3DElement,
-} from "./chrome3d.js?v=2.5.1";
-import { mountGifBrowser, openGifPickerModal } from "./gifPicker.js?v=2.5.1";
+} from "./chrome3d.js?v=2.6.0";
+import { mountGifBrowser, openGifPickerModal } from "./gifPicker.js?v=2.6.0";
 
 export function escapeHtml(str) {
   return String(str ?? "")
@@ -328,26 +328,44 @@ export function renderCanvasElementDOM(el, options = {}) {
     wrapper.appendChild(wrap);
   } else if (el.type === "coupon") {
     const isRedeemed = redeemedCoupons.includes(el.id);
-    const accent = el.accent || "#f472b6";
-    const bgCol = el.bgColor || "#18181b";
-    const lightBg = isLightHex(bgCol);
+    const accent = el.accent || "#c084fc";
+    const bgCol = el.bgColor || "";
+    const inferredTheme =
+      el.chromeStyle || (bgCol && isLightHex(bgCol) ? "chrome-pearl" : "chrome-obsidian");
     const lightAccent = isLightHex(accent);
+    const iconSvg =
+      el.chromeIcon === "none" ? "" : getChromeSvg(el.chromeIcon || "chrome-heart", accent);
+
     const card = document.createElement("div");
-    card.className = "el-coupon-card";
-    card.style.background = bgCol;
-    card.style.color = lightBg ? "#111114" : "#ffffff";
-    card.style.borderColor = accent;
+    card.className = `el-coupon-card el-coupon-chrome theme-${inferredTheme}${isRedeemed ? " is-redeemed" : ""}`;
+    card.style.setProperty("--coupon-accent", accent);
+    card.style.setProperty("--coupon-accent-text", lightAccent ? "#0c0d12" : "#ffffff");
+    if (bgCol && el.useCustomBg) {
+      card.style.background = bgCol;
+    }
+
     card.innerHTML = `
+      <span class="chrome-clean-specular" aria-hidden="true"></span>
+      <span class="chrome-clean-glow" aria-hidden="true"></span>
+      ${
+        iconSvg
+          ? `<div class="coupon-chrome-medallion" aria-hidden="true">${iconSvg}</div>`
+          : ""
+      }
       <div class="coupon-info">
-        <div class="coupon-code" style="color:${escapeHtml(lightBg === lightAccent ? (lightBg ? "#e11d48" : "#f9a8d4") : accent)}">🎟️ ${escapeHtml(el.code || "VALE-AMOR")}</div>
+        <div class="coupon-code">✦ ${escapeHtml(el.code || "VALE-AMOR")}</div>
         <div class="coupon-title">${escapeHtml(el.title || "Vale por una cita especial")}</div>
         <div class="coupon-desc">${escapeHtml(el.description || "Canjeable cuando tú quieras")}</div>
       </div>
-      <button type="button" class="btn btn-sm ${isRedeemed ? "btn-glass" : "btn-primary"}" ${
+      <div class="coupon-chrome-divider" aria-hidden="true"></div>
+      <div class="coupon-chrome-stub">
+        <button type="button" class="coupon-chrome-btn ${isRedeemed ? "is-redeemed" : ""}" ${
       editable || isRedeemed ? "disabled" : ""
-    } style="${!isRedeemed ? `background:${escapeHtml(accent)};color:${lightAccent ? "#111114" : "#ffffff"};` : ""}">
-        ${isRedeemed ? "✓ Canjeado" : "Canjear"}
-      </button>
+    }>
+          <span class="coupon-btn-flare" aria-hidden="true"></span>
+          <span>${isRedeemed ? "✓ Canjeado" : "Canjear ✦"}</span>
+        </button>
+      </div>
     `;
     if (!editable && !isRedeemed && onRedeemCoupon) {
       const btn = card.querySelector("button");
@@ -815,15 +833,17 @@ export class DayCanvasEditor {
     } else if (type === "coupon") {
       el = {
         ...el,
-        x: Math.round(w / 2 - 225),
-        y: Math.round(h / 2 - 64),
-        w: 450,
-        h: 128,
+        x: Math.round(w / 2 - 235),
+        y: Math.round(h / 2 - 68),
+        w: 470,
+        h: 136,
         title: "Vale por un abrazo infinito",
         description: "Canjeable en cualquier momento del día o la noche",
         code: `AMOR-${String(this.day.day_number).padStart(2, "0")}`,
-        accent: "#f472b6",
-        bgColor: "#18181b",
+        chromeStyle: "chrome-obsidian",
+        chromeIcon: "chrome-heart",
+        accent: "#c084fc",
+        bgColor: "#0e0f14",
       };
     } else if (type === "sticker") {
       el = {
@@ -875,14 +895,16 @@ export class DayCanvasEditor {
     } else if (type === "quiz") {
       el = {
         ...el,
-        x: Math.round(w / 2 - 260),
-        y: Math.round(h / 2 - 200),
-        w: 520,
-        h: 400,
+        x: Math.round(w / 2 - 265),
+        y: Math.round(h / 2 - 205),
+        w: 530,
+        h: 410,
         title: "¿Cuánto nos conocemos?",
-        accent: "#e11d48",
-        bgColor: "#ffffff",
-        rewardTitle: "¡Me conoces mejor que nadie! 💖",
+        chromeStyle: "chrome-obsidian",
+        chromeIcon: "chrome-heart",
+        accent: "#c084fc",
+        bgColor: "#0e0f14",
+        rewardTitle: "¡Me conoces mejor que nadie! ✦",
         rewardMessage: "Gracias por cada momento juntos. ¡Te amo infinito!",
         questions: defaultQuizQuestions(),
       };
@@ -1771,9 +1793,30 @@ export class DayCanvasEditor {
         </div>
       `;
     } else if (el.type === "coupon") {
+      const cStyle = el.chromeStyle || (el.bgColor && isLightHex(el.bgColor) ? "chrome-pearl" : "chrome-obsidian");
       specificHtml = `
         <div class="field">
-          <label>Título del Cupón</label>
+          <label>Acabado Chrome Clean</label>
+          <select class="select" id="prop-coupon-style">
+            <option value="chrome-obsidian" ${cStyle === "chrome-obsidian" ? "selected" : ""}>Chrome Obsidiana</option>
+            <option value="chrome-pearl" ${cStyle === "chrome-pearl" ? "selected" : ""}>Liquid Glass Perla</option>
+            <option value="chrome-silver" ${cStyle === "chrome-silver" ? "selected" : ""}>Plata Líquida Mirror</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Emblema Chrome 3D</label>
+          <select class="select" id="prop-coupon-icon">
+            <option value="none" ${el.chromeIcon === "none" ? "selected" : ""}>Sin emblema</option>
+            ${CHROME_STICKER_PACK.map(
+              (cs) =>
+                `<option value="${cs.id}" ${(el.chromeIcon || "chrome-heart") === cs.id ? "selected" : ""}>${escapeHtml(
+                  cs.name
+                )}</option>`
+            ).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label>Título del Vale</label>
           <input class="input" id="prop-coupon-title" value="${escapeHtml(el.title || "")}" />
         </div>
         <div class="field">
@@ -1781,16 +1824,16 @@ export class DayCanvasEditor {
           <textarea class="textarea" id="prop-coupon-desc">${escapeHtml(el.description || "")}</textarea>
         </div>
         <div class="field">
-          <label>Código del Cupón</label>
+          <label>Código del Vale</label>
           <input class="input" id="prop-coupon-code" value="${escapeHtml(el.code || "")}" />
         </div>
         <div class="field">
-          <label>Borde / Botón (RGB)</label>
-          ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#f472b6", "#f472b6")}
+          <label>Reflejo / Brillo Chrome (RGB)</label>
+          ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#c084fc", "#c084fc")}
         </div>
         <div class="field">
-          <label>Fondo del Cupón (RGB)</label>
-          ${rgbTriggerHtml("prop-bg-rgb", el.bgColor || "#18181b", "#18181b")}
+          <label>Fondo personalizado (opcional RGB)</label>
+          ${rgbTriggerHtml("prop-bg-rgb", el.bgColor || "#0e0f14", "#0e0f14")}
         </div>
       `;
     } else if (el.type === "button3d") {
@@ -1952,18 +1995,38 @@ export class DayCanvasEditor {
       `;
     } else if (el.type === "quiz") {
       if (!Array.isArray(el.questions) || !el.questions.length) el.questions = defaultQuizQuestions();
+      const qStyle = el.chromeStyle || (el.bgColor && isLightHex(el.bgColor) ? "chrome-pearl" : "chrome-obsidian");
       specificHtml = `
+        <div class="field">
+          <label>Acabado Chrome Clean</label>
+          <select class="select" id="prop-quiz-style">
+            <option value="chrome-obsidian" ${qStyle === "chrome-obsidian" ? "selected" : ""}>Chrome Obsidiana</option>
+            <option value="chrome-pearl" ${qStyle === "chrome-pearl" ? "selected" : ""}>Liquid Glass Perla</option>
+            <option value="chrome-neon" ${qStyle === "chrome-neon" ? "selected" : ""}>Obsidian Neon Glass</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Emblema Chrome 3D</label>
+          <select class="select" id="prop-quiz-icon">
+            ${CHROME_STICKER_PACK.map(
+              (cs) =>
+                `<option value="${cs.id}" ${(el.chromeIcon || "chrome-heart") === cs.id ? "selected" : ""}>${escapeHtml(
+                  cs.name
+                )}</option>`
+            ).join("")}
+          </select>
+        </div>
         <div class="field">
           <label>Título del Quiz</label>
           <input class="input" id="prop-quiz-title" value="${escapeHtml(el.title || "")}" />
         </div>
         <div class="field">
-          <label>Color de acento (RGB)</label>
-          ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#e11d48", "#e11d48")}
+          <label>Reflejo / Acento Chrome (RGB)</label>
+          ${rgbTriggerHtml("prop-accent-rgb", el.accent || "#c084fc", "#c084fc")}
         </div>
         <div class="field">
-          <label>Fondo de tarjeta (RGB)</label>
-          ${rgbTriggerHtml("prop-bg-rgb", el.bgColor || "#ffffff", "#ffffff")}
+          <label>Fondo personalizado (opcional RGB)</label>
+          ${rgbTriggerHtml("prop-bg-rgb", el.bgColor || "#0e0f14", "#0e0f14")}
         </div>
         <div class="field">
           <label>Título al terminar</label>
@@ -2331,6 +2394,7 @@ export class DayCanvasEditor {
           title: "RGB · Fondo",
           onChange: (css) => {
             el.bgColor = css;
+            if (el.type === "coupon" || el.type === "quiz") el.useCustomBg = true;
             updateRgbTriggerVisual(bgRgbBtn, css);
             if (el.type === "text") {
               const inner = getLiveInner();
@@ -2607,6 +2671,17 @@ export class DayCanvasEditor {
     });
 
     // Coupon
+    bind("#prop-coupon-style", "change", (e) => {
+      el.chromeStyle = e.target.value;
+      el.useCustomBg = false;
+      this.renderBoard();
+      this.markDirty(true);
+    });
+    bind("#prop-coupon-icon", "change", (e) => {
+      el.chromeIcon = e.target.value;
+      this.renderBoard();
+      this.markDirty(true);
+    });
     bind("#prop-coupon-title", "input", (e) => {
       el.title = e.target.value;
       this.renderBoard();
@@ -2624,6 +2699,17 @@ export class DayCanvasEditor {
     });
 
     // Quiz bindings
+    bind("#prop-quiz-style", "change", (e) => {
+      el.chromeStyle = e.target.value;
+      el.useCustomBg = false;
+      this.renderBoard();
+      this.markDirty(true);
+    });
+    bind("#prop-quiz-icon", "change", (e) => {
+      el.chromeIcon = e.target.value;
+      this.renderBoard();
+      this.markDirty(true);
+    });
     bind("#prop-quiz-title", "input", (e) => {
       el.title = e.target.value;
       this.renderBoard();

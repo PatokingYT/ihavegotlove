@@ -4,8 +4,9 @@
  * 2. Interactive 3D Photo Puzzle (2x2, 3x3, 4x4 swap & sliding modes, 3D tile flips, peek hint, reveal reward)
  */
 
-import { getParticles } from "./particles.js?v=2.5.1";
-import { isLightHex } from "./themes.js?v=2.5.1";
+import { getParticles } from "./particles.js?v=2.6.0";
+import { isLightHex } from "./themes.js?v=2.6.0";
+import { getChromeSvg } from "./chrome3d.js?v=2.6.0";
 
 function esc(str) {
   return String(str ?? "")
@@ -44,42 +45,60 @@ export function defaultQuizQuestions() {
 
 export function renderQuizElement(el, { editable = false, savedInteraction = null, onInteract = null } = {}) {
   const card = document.createElement("div");
-  card.className = "el-quiz-card";
-  const accent = el.accent || "#e11d48";
-  const bg = el.bgColor || "#ffffff";
-  const lightBg = isLightHex(bg);
-  const accentText = isLightHex(accent) ? "#111114" : "#ffffff";
+  const accent = el.accent || "#c084fc";
+  const bg = el.bgColor || "";
+  const inferredTheme =
+    el.chromeStyle || (bg && isLightHex(bg) ? "chrome-pearl" : "chrome-obsidian");
+  const isPearl = inferredTheme === "chrome-pearl";
+  const accentText = isLightHex(accent) ? "#0c0d12" : "#ffffff";
 
-  card.style.background = bg;
-  card.style.color = lightBg ? "#111114" : "#ffffff";
-  card.style.borderColor = `${accent}44`;
+  card.className = `el-quiz-card el-quiz-chrome theme-${inferredTheme}`;
   card.style.setProperty("--quiz-accent", accent);
   card.style.setProperty("--quiz-accent-text", accentText);
+  if (bg && el.useCustomBg) {
+    card.style.background = bg;
+  }
 
   const questions = Array.isArray(el.questions) && el.questions.length ? el.questions : defaultQuizQuestions();
+  const chromeBadgeSvg = getChromeSvg(el.chromeIcon || "chrome-heart", accent);
+  const chromeTrophySvg = getChromeSvg(el.chromeIcon || "chrome-heart", accent);
+
+  const chromeShell = () => `
+    <span class="chrome-clean-specular" aria-hidden="true"></span>
+    <span class="chrome-clean-glow" aria-hidden="true"></span>
+  `;
 
   if (editable) {
     const first = questions[0];
     card.innerHTML = `
-      <div class="quiz-header-row">
-        <span class="quiz-pill" style="background:${esc(accent)}; color:${accentText}">💘 QUIZ DE PAREJA</span>
-        <span style="font-size:0.72rem; opacity:0.7">${questions.length} pregunta${questions.length === 1 ? "" : "s"}</span>
+      ${chromeShell()}
+      <div class="quiz-chrome-inner">
+        <div class="quiz-header-row">
+          <span class="quiz-pill-chrome">
+            <span class="quiz-pill-svg">${chromeBadgeSvg}</span>
+            <span>QUIZ DE PAREJA</span>
+          </span>
+          <span class="quiz-count-chip">${questions.length} pregunta${questions.length === 1 ? "" : "s"}</span>
+        </div>
+        <div class="quiz-title">${esc(el.title || "¿Cuánto nos conocemos?")}</div>
+        <div class="quiz-q-preview">${esc(first?.q || "Escribe tu pregunta en el panel derecho...")}</div>
+        <div class="quiz-opts-preview">
+          ${(first?.options || [])
+            .filter(Boolean)
+            .slice(0, 4)
+            .map(
+              (opt, idx) =>
+                `<div class="quiz-opt-chip ${
+                  first.correctIndex === idx || first.correctIndex === -1 ? "is-correct-hint" : ""
+                }">
+                  <span class="quiz-opt-chip-let">${String.fromCharCode(65 + idx)}</span>
+                  <span style="overflow:hidden; text-overflow:ellipsis">${esc(opt)}</span>
+                </div>`
+            )
+            .join("")}
+        </div>
+        <div class="quiz-edit-hint">✦ Edita preguntas, estilo Chrome y respuestas en el panel derecho →</div>
       </div>
-      <div class="quiz-title">${esc(el.title || "¿Cuánto nos conocemos?")}</div>
-      <div class="quiz-q-preview">${esc(first?.q || "Escribe tu pregunta en el panel derecho...")}</div>
-      <div class="quiz-opts-preview">
-        ${(first?.options || [])
-          .filter(Boolean)
-          .slice(0, 4)
-          .map(
-            (opt, idx) =>
-              `<div class="quiz-opt-chip ${
-                first.correctIndex === idx || first.correctIndex === -1 ? "is-correct-hint" : ""
-              }">${esc(opt)}</div>`
-          )
-          .join("")}
-      </div>
-      <div style="font-size:0.7rem; opacity:0.65; margin-top:auto">Edita preguntas y respuestas en el panel derecho →</div>
     `;
     return card;
   }
@@ -98,18 +117,23 @@ export function renderQuizElement(el, { editable = false, savedInteraction = nul
     if (finished) {
       const pct = Math.round((score / Math.max(1, questions.length)) * 100);
       card.innerHTML = `
-        <div class="quiz-result-stage">
-          <div class="quiz-result-hearts">💖</div>
-          <div class="quiz-pill" style="background:${esc(accent)}; color:${accentText}">
-            Resultado: ${score} / ${questions.length} (${pct}%)
+        ${chromeShell()}
+        <div class="quiz-chrome-inner">
+          <div class="quiz-result-stage">
+            <div class="quiz-result-chrome-emblem">${chromeTrophySvg}</div>
+            <div class="quiz-pill-chrome is-score">
+              ✦ Resultado · ${score} / ${questions.length} (${pct}%)
+            </div>
+            <div class="quiz-title" style="margin-top:6px">${esc(
+              el.rewardTitle || "¡Lo hiciste increíble, mi amor!"
+            )}</div>
+            <div class="quiz-feedback-box" style="display:block">${esc(
+              el.rewardMessage || "Gracias por compartir cada recuerdo conmigo. ¡Te amo infinito!"
+            )}</div>
+            <button type="button" class="quiz-chrome-btn is-ghost quiz-replay-btn" style="margin-top:8px">
+              ↺ Volver a jugar
+            </button>
           </div>
-          <div class="quiz-title" style="margin-top:8px">${esc(
-            el.rewardTitle || "¡Lo hiciste increíble, mi amor!"
-          )}</div>
-          <div class="quiz-feedback-box" style="display:block">${esc(
-            el.rewardMessage || "Gracias por compartir cada recuerdo conmigo. ¡Te amo infinito!"
-          )}</div>
-          <button type="button" class="btn btn-glass btn-sm quiz-replay-btn" style="margin-top:10px">↺ Volver a jugar</button>
         </div>
       `;
       card.querySelector(".quiz-replay-btn")?.addEventListener("click", (e) => {
@@ -126,44 +150,46 @@ export function renderQuizElement(el, { editable = false, savedInteraction = nul
 
     const q = questions[step] || questions[0];
     const opts = (q.options || []).map((o) => String(o || "").trim()).filter(Boolean);
-    const dots = questions
+    const bars = questions
       .map(
         (_, i) =>
-          `<span class="quiz-dot ${i < step ? "done" : i === step ? "current" : ""}" style="${
-            i <= step ? `background:${esc(accent)}` : ""
-          }"></span>`
+          `<span class="quiz-prog-seg ${i < step ? "done" : i === step ? "current" : ""}"></span>`
       )
       .join("");
 
     card.innerHTML = `
-      <div class="quiz-header-row">
-        <span class="quiz-pill" style="background:${esc(accent)}; color:${accentText}">💘 ${esc(
-      el.title || "Quiz de Pareja"
-    )}</span>
-        <div class="quiz-dots">${dots}</div>
-      </div>
-      <div class="quiz-stage-anim">
-        <div class="quiz-q-text">${esc(q.q)}</div>
-        <div class="quiz-opts-grid">
-          ${opts
-            .map(
-              (opt, idx) => `
-            <button type="button" class="quiz-opt-btn" data-opt-idx="${idx}">
-              <span class="quiz-opt-letter">${String.fromCharCode(65 + idx)}</span>
-              <span>${esc(opt)}</span>
-            </button>`
-            )
-            .join("")}
+      ${chromeShell()}
+      <div class="quiz-chrome-inner">
+        <div class="quiz-header-row">
+          <span class="quiz-pill-chrome">
+            <span class="quiz-pill-svg">${chromeBadgeSvg}</span>
+            <span>${esc(el.title || "Quiz de Pareja")}</span>
+          </span>
+          <div class="quiz-prog-track" aria-label="Progreso">${bars}</div>
         </div>
-        <div class="quiz-feedback-box" id="quiz-fb" style="display:none"></div>
-      </div>
-      <div class="quiz-footer-row">
-        <span style="font-size:0.74rem; opacity:0.7">Pregunta ${step + 1} de ${questions.length}</span>
-        <button type="button" class="btn btn-primary btn-sm" id="quiz-next-btn" style="display:none; background:${esc(
-          accent
-        )}; color:${accentText}">
-          ${step + 1 < questions.length ? "Siguiente →" : "Ver resultado 💖"}
-        </button>
+        <div class="quiz-stage-anim">
+          <div class="quiz-q-text">${esc(q.q)}</div>
+          <div class="quiz-opts-grid">
+            ${opts
+              .map(
+                (opt, idx) => `
+              <button type="button" class="quiz-opt-btn" data-opt-idx="${idx}">
+                <span class="quiz-opt-letter">${String.fromCharCode(65 + idx)}</span>
+                <span class="quiz-opt-label">${esc(opt)}</span>
+              </button>`
+              )
+              .join("")}
+          </div>
+          <div class="quiz-feedback-box" id="quiz-fb" style="display:none"></div>
+        </div>
+        <div class="quiz-footer-row">
+          <span class="quiz-step-counter">${String(step + 1).padStart(2, "0")} / ${String(
+      questions.length
+    ).padStart(2, "0")}</span>
+          <button type="button" class="quiz-chrome-btn" id="quiz-next-btn" style="display:none">
+            <span>${step + 1 < questions.length ? "Siguiente →" : "Ver resultado ✦"}</span>
+          </button>
+        </div>
       </div>
     `;
 
@@ -192,7 +218,7 @@ export function renderQuizElement(el, { editable = false, savedInteraction = nul
 
         if (fbBox) {
           fbBox.style.display = "block";
-          fbBox.textContent = q.feedback || (isRight ? "¡Correcto, amor! 💖" : "¡Casi! Pero igual te amo ✨");
+          fbBox.textContent = q.feedback || (isRight ? "¡Correcto, amor! ✦" : "¡Casi! Pero igual te amo ♥");
         }
         if (nextBtn) nextBtn.style.display = "inline-flex";
       });

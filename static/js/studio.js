@@ -3,9 +3,9 @@
  * Ultra-Customizable Global Studio + Canva Day Editor Shell.
  */
 
-import { api } from "./api.js?v=2.5.1";
-import { DayCanvasEditor, escapeHtml } from "./canvasEditor.js?v=2.5.1";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.5.1";
+import { api } from "./api.js?v=2.6.0";
+import { DayCanvasEditor, escapeHtml } from "./canvasEditor.js?v=2.6.0";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.6.0";
 import {
   CURSOR_TRAIL_OPTIONS,
   DOOR_STYLES,
@@ -15,10 +15,10 @@ import {
   QUICK_TEXT_COLORS,
   ROMANTIC_THEMES,
   TITLE_EFFECT_OPTIONS,
-} from "./themes.js?v=2.5.1";
-import { applyCalendarTheme, mountPublicViewer } from "./viewer.js?v=2.5.1";
+} from "./themes.js?v=2.6.0";
+import { applyCalendarTheme, mountPublicViewer } from "./viewer.js?v=2.6.0";
 
-export const APP_VERSION = "v2.5.1";
+export const APP_VERSION = "v2.6.0";
 
 function openCreditsModal(toast) {
   document.getElementById("credits-modal-overlay")?.remove();

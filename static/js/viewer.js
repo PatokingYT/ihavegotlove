@@ -5,10 +5,10 @@
  * animated 3D doors, Canva day modal, love coupon redemption, and reactions.
  */
 
-import { api } from "./api.js?v=2.5.1";
-import { escapeHtml, renderReadOnlyCanvas } from "./canvasEditor.js?v=2.5.1";
-import { attachSpringTilt, getParticles, startTypewriter } from "./particles.js?v=2.5.1";
-import { FONT_OPTIONS, isLightHex } from "./themes.js?v=2.5.1";
+import { api } from "./api.js?v=2.6.0";
+import { escapeHtml, renderReadOnlyCanvas } from "./canvasEditor.js?v=2.6.0";
+import { attachSpringTilt, getParticles, startTypewriter } from "./particles.js?v=2.6.0";
+import { FONT_OPTIONS, isLightHex } from "./themes.js?v=2.6.0";
 
 function fontStack(fontName, defaultFallback = "Georgia, serif") {
   const found = FONT_OPTIONS.find((f) => f.name === fontName);
@@ -729,10 +729,11 @@ export async function mountPublicViewer({
         if (!dayObj.redeemed_coupons) dayObj.redeemed_coupons = [];
         dayObj.redeemed_coupons.push(couponId);
         btn.disabled = true;
-        btn.textContent = "✓ Canjeado";
-        btn.className = "btn btn-sm btn-glass";
+        btn.innerHTML = "<span>✓ Canjeado</span>";
+        btn.className = "coupon-chrome-btn is-redeemed";
         btn.style.background = "";
         btn.style.color = "";
+        btn.closest(".el-coupon-chrome")?.classList.add("is-redeemed");
         getParticles().burst(window.innerWidth / 2, window.innerHeight / 2, 70);
         toast("¡Cupón canjeado! Tu pareja lo verá guardado 🎟️💖");
         if (!isPreview) {
