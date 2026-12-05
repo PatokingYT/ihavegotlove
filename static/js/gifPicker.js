@@ -5,7 +5,7 @@
  * (either via Render env vars GIPHY_API_KEY / KLIPY_API_KEY or saved locally by the user).
  */
 
-import { api } from "./api.js?v=2.5.0";
+import { api } from "./api.js?v=2.5.1";
 
 const LS_GIPHY_KEY = "ihgl_giphy_api_key";
 const LS_KLIPY_KEY = "ihgl_klipy_api_key";

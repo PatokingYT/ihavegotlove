@@ -12,10 +12,10 @@ import {
   getDayTemplates,
   isLightHex,
   uid,
-} from "./themes.js?v=2.5.0";
-import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.5.0";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.5.0";
-import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.5.0";
+} from "./themes.js?v=2.5.1";
+import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.5.1";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.5.1";
+import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.5.1";
 import {
   BUTTON_3D_STYLES,
   CHROME_STICKER_PACK,
@@ -24,8 +24,8 @@ import {
   openMiniCardPopup,
   renderButton3DElement,
   renderHeart3DElement,
-} from "./chrome3d.js?v=2.5.0";
-import { mountGifBrowser, openGifPickerModal } from "./gifPicker.js?v=2.5.0";
+} from "./chrome3d.js?v=2.5.1";
+import { mountGifBrowser, openGifPickerModal } from "./gifPicker.js?v=2.5.1";
 
 export function escapeHtml(str) {
   return String(str ?? "")
@@ -422,18 +422,38 @@ export function renderCanvasElementDOM(el, options = {}) {
 }
 
 /**
- * Render a responsive read-only canvas for the girlfriend's view modal.
+ * Render a responsive read-only canvas for the girlfriend's view modal
+ * with interactive Zoom controls (− / Ajustar / + / Acercar) and 2-finger pinch-to-zoom for mobile.
  */
 export function renderReadOnlyCanvas(container, canvas, options = {}) {
   container.innerHTML = "";
   const w = canvas.width || 760;
   const h = canvas.height || 560;
 
+  // Compact Liquid Glass zoom toolbar
+  const zoomBar = document.createElement("div");
+  zoomBar.className = "viewer-zoom-bar";
+  zoomBar.innerHTML = `
+    <div class="viewer-zoom-group">
+      <span class="viewer-zoom-icon" aria-hidden="true">🔍</span>
+      <button type="button" class="viewer-zoom-btn" id="vz-out" aria-label="Alejar">−</button>
+      <button type="button" class="viewer-zoom-pct" id="vz-reset" title="Ajustar a pantalla">100%</button>
+      <button type="button" class="viewer-zoom-btn" id="vz-in" aria-label="Acercar">+</button>
+    </div>
+    <button type="button" class="viewer-zoom-quick" id="vz-quick">🔍 Acercar detalle</button>
+  `;
+
+  const viewport = document.createElement("div");
+  viewport.className = "viewer-zoom-viewport";
+
+  const sizer = document.createElement("div");
+  sizer.className = "viewer-zoom-sizer";
+
   const scaler = document.createElement("div");
   scaler.style.position = "relative";
   scaler.style.width = `${w}px`;
   scaler.style.height = `${h}px`;
-  scaler.style.transformOrigin = "top center";
+  scaler.style.transformOrigin = "top left";
 
   const board = document.createElement("div");
   board.className = "canva-board";
@@ -452,19 +472,116 @@ export function renderReadOnlyCanvas(container, canvas, options = {}) {
     );
   });
 
-  scaler.appendChild(board);
-  container.appendChild(scaler);
+  const zoomHint = document.createElement("div");
+  zoomHint.className = "viewer-zoom-hint";
+  zoomHint.textContent = "Desliza para moverte · Pellizca con 2 dedos para zoom";
+  zoomHint.style.display = "none";
 
-  const fit = () => {
-    const availW = container.clientWidth || window.innerWidth - 64;
-    const scale = Math.min(1, availW / w);
-    scaler.style.transform = `scale(${scale})`;
-    container.style.height = `${Math.ceil(h * scale)}px`;
+  scaler.appendChild(board);
+  sizer.appendChild(scaler);
+  viewport.appendChild(sizer);
+  container.appendChild(zoomBar);
+  container.appendChild(viewport);
+  container.appendChild(zoomHint);
+  container.style.height = "";
+
+  const btnOut = zoomBar.querySelector("#vz-out");
+  const btnReset = zoomBar.querySelector("#vz-reset");
+  const btnIn = zoomBar.querySelector("#vz-in");
+  const btnQuick = zoomBar.querySelector("#vz-quick");
+
+  let baseScale = 1;
+  let zoomMult = 1; // 1 = fitted to screen, up to 2.8x detail zoom
+
+  const applyScale = (preserveCenter = false) => {
+    const availW = Math.max(200, viewport.clientWidth || container.clientWidth || window.innerWidth - 40);
+    baseScale = Math.min(1, availW / w);
+    const totalScale = baseScale * zoomMult;
+    const scaledW = Math.ceil(w * totalScale);
+    const scaledH = Math.ceil(h * totalScale);
+
+    const prevScrollW = viewport.scrollWidth || 1;
+    const prevScrollH = viewport.scrollHeight || 1;
+    const cxRatio = (viewport.scrollLeft + viewport.clientWidth / 2) / prevScrollW;
+    const cyRatio = (viewport.scrollTop + viewport.clientHeight / 2) / prevScrollH;
+
+    scaler.style.transform = `scale(${totalScale})`;
+    sizer.style.width = `${scaledW}px`;
+    sizer.style.height = `${scaledH}px`;
+
+    const isZoomed = zoomMult > 1.02;
+    viewport.classList.toggle("is-zoomed", isZoomed);
+    if (isZoomed) {
+      const maxH = Math.min(scaledH + 4, Math.round(window.innerHeight * 0.66));
+      viewport.style.height = `${maxH}px`;
+      zoomHint.style.display = "block";
+    } else {
+      viewport.style.height = `${scaledH}px`;
+      zoomHint.style.display = "none";
+    }
+
+    btnReset.textContent = isZoomed ? `${Math.round(zoomMult * 100)}%` : "Ajustar";
+    btnQuick.textContent = isZoomed ? "⊡ Ajustar vista" : "🔍 Acercar detalle";
+    btnOut.disabled = zoomMult <= 1.01;
+    btnIn.disabled = zoomMult >= 2.79;
+
+    if (preserveCenter && isZoomed) {
+      viewport.scrollLeft = Math.max(0, cxRatio * scaledW - viewport.clientWidth / 2);
+      viewport.scrollTop = Math.max(0, cyRatio * scaledH - viewport.clientHeight / 2);
+    } else if (!isZoomed) {
+      viewport.scrollLeft = 0;
+      viewport.scrollTop = 0;
+    }
   };
-  requestAnimationFrame(fit);
-  window.addEventListener("resize", fit, { passive: true });
+
+  const setZoomMult = (next) => {
+    zoomMult = Math.max(1, Math.min(2.8, +Number(next).toFixed(2)));
+    applyScale(true);
+  };
+
+  btnOut.addEventListener("click", () => setZoomMult(zoomMult - 0.35));
+  btnIn.addEventListener("click", () => setZoomMult(zoomMult + 0.35));
+  btnReset.addEventListener("click", () => setZoomMult(1));
+  btnQuick.addEventListener("click", () => {
+    if (zoomMult > 1.05) setZoomMult(1);
+    else setZoomMult(window.innerWidth <= 640 ? 1.85 : 1.5);
+  });
+
+  // 2-finger pinch-to-zoom on mobile touchscreens
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1;
+  const getTouchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+  const onTouchStart = (e) => {
+    if (e.touches.length === 2) {
+      pinchStartDist = getTouchDist(e.touches[0], e.touches[1]);
+      pinchStartZoom = zoomMult;
+    }
+  };
+  const onTouchMove = (e) => {
+    if (e.touches.length === 2 && pinchStartDist > 10) {
+      e.preventDefault();
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      setZoomMult(pinchStartZoom * (dist / pinchStartDist));
+    }
+  };
+  const onTouchEnd = () => {
+    pinchStartDist = 0;
+  };
+
+  viewport.addEventListener("touchstart", onTouchStart, { passive: true });
+  viewport.addEventListener("touchmove", onTouchMove, { passive: false });
+  viewport.addEventListener("touchend", onTouchEnd, { passive: true });
+
+  const onResize = () => applyScale(false);
+  requestAnimationFrame(() => applyScale(false));
+  window.addEventListener("resize", onResize, { passive: true });
+
   return () => {
-    window.removeEventListener("resize", fit);
+    window.removeEventListener("resize", onResize);
+    viewport.removeEventListener("touchstart", onTouchStart);
+    viewport.removeEventListener("touchmove", onTouchMove);
+    viewport.removeEventListener("touchend", onTouchEnd);
     stopAllCanvasAudio(container);
   };
 }
@@ -1097,16 +1214,44 @@ export class DayCanvasEditor {
           <button type="button" class="btn btn-glass btn-sm" id="tb-back" title="Enviar atrás">⬇ Atrás</button>
           <button type="button" class="btn btn-glass btn-sm" id="tb-dup" title="Duplicar (Ctrl+D)">⧉ Duplicar</button>
           <button type="button" class="btn btn-danger btn-sm" id="tb-del" title="Eliminar (Supr)">🗑</button>
-          <span style="width:1px; height:20px; background:rgba(255,255,255,0.14); margin:0 4px"></span>
-          <button type="button" class="btn btn-glass btn-sm" id="tb-zoom-out">−</button>
-          <span id="tb-zoom-val" style="font-size:0.78rem; min-width:42px; text-align:center">${Math.round(this.zoom * 100)}%</span>
-          <button type="button" class="btn btn-glass btn-sm" id="tb-zoom-in">+</button>
+          <span style="width:1px; height:20px; background:rgba(17,17,20,0.12); margin:0 4px"></span>
+          <button type="button" class="btn btn-glass btn-sm" id="tb-zoom-out" title="Alejar">−</button>
+          <button type="button" class="btn btn-glass btn-sm" id="tb-zoom-val" title="Toca para ajustar a pantalla" style="min-width:52px">${Math.round(
+            this.zoom * 100
+          )}%</button>
+          <button type="button" class="btn btn-glass btn-sm" id="tb-zoom-in" title="Acercar">+</button>
         </div>
       </div>
       <div class="canva-stage-wrap" id="canva-stage-wrap">
-        <div class="canva-board" id="canva-board"></div>
+        <div class="canva-board-sizer" id="canva-board-sizer">
+          <div class="canva-board" id="canva-board"></div>
+        </div>
+      </div>
+      <div class="mobile-stage-zoom-pill" id="mobile-stage-zoom-pill">
+        <button type="button" class="msz-btn" id="msz-out" aria-label="Alejar">−</button>
+        <button type="button" class="msz-val" id="msz-fit" title="Ajustar">${Math.round(this.zoom * 100)}%</button>
+        <button type="button" class="msz-btn" id="msz-in" aria-label="Acercar">+</button>
       </div>
     `;
+
+    const autoFit = () => {
+      const wrap = this.stageMount.querySelector("#canva-stage-wrap");
+      if (!wrap) return;
+      const pad = window.innerWidth <= 640 ? 20 : 48;
+      const avail = wrap.clientWidth - pad;
+      const targetW = this.canvas.width || 760;
+      if (avail > 140 && avail < targetW) {
+        this.zoom = Math.max(0.32, +(avail / targetW).toFixed(2));
+      } else {
+        this.zoom = 1;
+      }
+      this.applyZoom();
+    };
+
+    const setEditorZoom = (next) => {
+      this.zoom = Math.max(0.3, Math.min(2.2, +Number(next).toFixed(2)));
+      this.applyZoom();
+    };
 
     this.stageMount.querySelector("#tb-undo").addEventListener("click", () => this.undo());
     this.stageMount.querySelector("#tb-redo").addEventListener("click", () => this.redo());
@@ -1114,18 +1259,23 @@ export class DayCanvasEditor {
     this.stageMount.querySelector("#tb-back").addEventListener("click", () => this.sendToBack());
     this.stageMount.querySelector("#tb-dup").addEventListener("click", () => this.duplicateSelected());
     this.stageMount.querySelector("#tb-del").addEventListener("click", () => this.deleteSelected());
-    this.stageMount.querySelector("#tb-zoom-out").addEventListener("click", () => {
-      this.zoom = Math.max(0.55, +(this.zoom - 0.1).toFixed(2));
-      this.applyZoom();
-    });
-    this.stageMount.querySelector("#tb-zoom-in").addEventListener("click", () => {
-      this.zoom = Math.min(1.4, +(this.zoom + 0.1).toFixed(2));
-      this.applyZoom();
-    });
+    this.stageMount.querySelector("#tb-zoom-out").addEventListener("click", () => setEditorZoom(this.zoom - 0.15));
+    this.stageMount.querySelector("#tb-zoom-in").addEventListener("click", () => setEditorZoom(this.zoom + 0.15));
+    this.stageMount.querySelector("#tb-zoom-val").addEventListener("click", autoFit);
+
+    this.stageMount.querySelector("#msz-out").addEventListener("click", () => setEditorZoom(this.zoom - 0.2));
+    this.stageMount.querySelector("#msz-in").addEventListener("click", () => setEditorZoom(this.zoom + 0.2));
+    this.stageMount.querySelector("#msz-fit").addEventListener("click", autoFit);
+
+    const stageWrap = this.stageMount.querySelector("#canva-stage-wrap");
 
     // Clicking empty stage background deselects
-    this.stageMount.querySelector("#canva-stage-wrap").addEventListener("pointerdown", (e) => {
-      if (e.target.id === "canva-stage-wrap" || e.target.id === "canva-board") {
+    stageWrap.addEventListener("pointerdown", (e) => {
+      if (
+        e.target.id === "canva-stage-wrap" ||
+        e.target.id === "canva-board-sizer" ||
+        e.target.id === "canva-board"
+      ) {
         if (this.selectedId) {
           this.selectedId = null;
           this.renderBoard();
@@ -1134,34 +1284,66 @@ export class DayCanvasEditor {
       }
     });
 
-    // Auto-fit initial zoom so the whole canvas fits comfortably on laptop & mobile screens
-    const autoFit = () => {
-      const wrap = this.stageMount.querySelector("#canva-stage-wrap");
-      if (!wrap) return;
-      const pad = window.innerWidth <= 640 ? 20 : 48;
-      const avail = wrap.clientWidth - pad;
-      const targetW = this.canvas.width || 760;
-      if (avail > 140 && avail < targetW) {
-        this.zoom = Math.max(0.36, +(avail / targetW).toFixed(2));
-        this.applyZoom();
-      }
-    };
+    // 2-finger pinch-to-zoom on mobile editor stage
+    let pinchDist = 0;
+    let pinchBaseZoom = 1;
+    stageWrap.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length === 2) {
+          pinchDist = Math.hypot(
+            e.touches[1].clientX - e.touches[0].clientX,
+            e.touches[1].clientY - e.touches[0].clientY
+          );
+          pinchBaseZoom = this.zoom;
+        }
+      },
+      { passive: true }
+    );
+    stageWrap.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length === 2 && pinchDist > 10) {
+          e.preventDefault();
+          const cur = Math.hypot(
+            e.touches[1].clientX - e.touches[0].clientX,
+            e.touches[1].clientY - e.touches[0].clientY
+          );
+          setEditorZoom(pinchBaseZoom * (cur / pinchDist));
+        }
+      },
+      { passive: false }
+    );
+    stageWrap.addEventListener(
+      "touchend",
+      () => {
+        pinchDist = 0;
+      },
+      { passive: true }
+    );
+
     requestAnimationFrame(autoFit);
   }
 
   applyZoom() {
     const board = this.stageMount.querySelector("#canva-board");
+    const sizer = this.stageMount.querySelector("#canva-board-sizer");
     const lbl = this.stageMount.querySelector("#tb-zoom-val");
+    const mLbl = this.stageMount.querySelector("#msz-fit");
+    const w = this.canvas.width || 760;
+    const h = this.canvas.height || 560;
     if (board) {
+      board.style.transformOrigin = "top left";
       board.style.transform = `scale(${this.zoom})`;
-      // Keep scaled height tidy on mobile viewports so there isn't dead space around canvas
-      const w = this.canvas.width || 760;
-      const h = this.canvas.height || 560;
-      const marginX = ((this.zoom - 1) * w) / 2;
-      const marginY = ((this.zoom - 1) * h) / 2;
-      board.style.margin = `${marginY}px ${marginX}px`;
+      board.style.margin = "0";
     }
-    if (lbl) lbl.textContent = `${Math.round(this.zoom * 100)}%`;
+    if (sizer) {
+      sizer.style.width = `${Math.ceil(w * this.zoom)}px`;
+      sizer.style.height = `${Math.ceil(h * this.zoom)}px`;
+    }
+    const pct = `${Math.round(this.zoom * 100)}%`;
+    if (lbl) lbl.textContent = pct;
+    if (mLbl) mLbl.textContent = pct;
   }
 
   renderBoard() {
@@ -1170,7 +1352,7 @@ export class DayCanvasEditor {
     stopAllCanvasAudio(board);
     board.innerHTML = "";
     applyCanvasBackground(board, this.canvas);
-    board.style.transform = `scale(${this.zoom})`;
+    this.applyZoom();
 
     // Center snap guide lines
     const snapV = document.createElement("div");

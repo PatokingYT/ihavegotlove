@@ -2146,7 +2146,7 @@ async def api_gifs_resolve(request: web.Request) -> web.Response:
     )
 
 
-APP_VERSION = "v2.5.0"
+APP_VERSION = "v2.5.1"
 
 async def api_health(request: web.Request) -> web.Response:
     return web.json_response(

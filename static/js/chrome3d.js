@@ -5,8 +5,8 @@
  * 3. `renderHeart3DElement`: Interactive 3D Liquid Glass + Sculptural Chrome Heart Card with 3D cursor tilt & 180° flip reveal!
  */
 
-import { attachSpringTilt, getParticles } from "./particles.js?v=2.5.0";
-import { isLightHex } from "./themes.js?v=2.5.0";
+import { attachSpringTilt, getParticles } from "./particles.js?v=2.5.1";
+import { isLightHex } from "./themes.js?v=2.5.1";
 
 function esc(str) {
   return String(str ?? "")
