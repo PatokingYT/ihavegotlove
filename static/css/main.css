@@ -1284,7 +1284,7 @@ input[type="range"] {
 
 .left-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border-bottom: 1px solid var(--ui-border);
   background: #fafafa;
 }
@@ -1293,8 +1293,8 @@ input[type="range"] {
   border: none;
   background: transparent;
   color: var(--ui-muted);
-  padding: 10px 2px;
-  font-size: 0.7rem;
+  padding: 9px 2px;
+  font-size: 0.64rem;
   font-weight: 600;
   cursor: pointer;
   display: flex;
@@ -3650,4 +3650,303 @@ input[type="range"] {
     align-items: center;
   }
   .toast { max-width: 100%; width: fit-content; }
+}
+
+/* ==========================================================================
+   GIPHY & KLIPY GIF / Sticker Explorer
+   ========================================================================== */
+
+.gif-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gif-search-row {
+  display: flex;
+  gap: 6px;
+}
+
+.gif-search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 11px !important;
+  font-size: 0.82rem !important;
+  border-radius: 11px !important;
+}
+
+.gif-search-go {
+  padding: 0 11px !important;
+  border-radius: 11px !important;
+  flex-shrink: 0;
+}
+
+.gif-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.gif-seg-group {
+  display: inline-flex;
+  background: #f4f4f6;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.gif-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--ui-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.gif-seg-btn.active {
+  background: #111114;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+}
+
+.gif-quick-tags {
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.gif-quick-tags::-webkit-scrollbar {
+  display: none;
+}
+
+.gif-tag-chip {
+  flex: 0 0 auto;
+  border: 1px solid var(--ui-border);
+  background: #ffffff;
+  color: #18181b;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.gif-tag-chip:hover {
+  border-color: #111114;
+  background: #fafafa;
+  transform: translateY(-1px);
+}
+
+.gif-utility-row {
+  display: flex;
+  gap: 6px;
+}
+
+.gif-util-btn {
+  flex: 1;
+  border: 1px dashed var(--ui-border-strong, #d4d4d8);
+  background: #fafafa;
+  color: #3f3f46;
+  font-size: 0.69rem;
+  font-weight: 600;
+  padding: 5px 7px;
+  border-radius: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.gif-util-btn:hover {
+  background: #f4f4f6;
+  border-color: #111114;
+  color: #111114;
+}
+
+.gif-collapsible {
+  background: #fafafa;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+.gif-keys-hint {
+  font-size: 0.71rem;
+  line-height: 1.4;
+  margin-bottom: 8px;
+}
+
+.gif-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #fff1f5 0%, #f5f3ff 100%);
+  border: 1px solid #fbcfe8;
+  font-size: 0.7rem;
+  color: #3f3f46;
+  line-height: 1.35;
+}
+
+.gif-banner-btn {
+  flex-shrink: 0;
+  border: none;
+  background: #111114;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.gif-results-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.gif-browser.is-modal .gif-results-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+  max-height: 48vh;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.gif-card {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  border-radius: 11px;
+  overflow: hidden;
+  background: #141418;
+  border: 1px solid var(--ui-border);
+  cursor: pointer;
+  transition: transform 0.18s var(--spring), box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.gif-card:hover {
+  transform: translateY(-2px) scale(1.015);
+  border-color: #111114;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
+}
+
+.gif-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.gif-prov-badge {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  font-size: 0.56rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: #ffffff;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.gif-prov-badge.is-giphy {
+  background: rgba(17, 17, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.gif-prov-badge.is-klipy {
+  background: rgba(124, 58, 237, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.gif-bg-quick-btn {
+  position: absolute;
+  bottom: 5px;
+  right: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(15, 15, 20, 0.78);
+  color: #ffffff;
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 0.16s ease, transform 0.16s ease, background 0.16s ease;
+  backdrop-filter: blur(8px);
+}
+
+.gif-card:hover .gif-bg-quick-btn {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.gif-bg-quick-btn:hover {
+  background: #e11d48;
+}
+
+.gif-empty-state {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 22px 10px;
+  font-size: 0.8rem;
+  color: var(--ui-muted);
+  line-height: 1.5;
+}
+
+.gif-footer-bar {
+  padding-top: 4px;
+}
+
+.gif-attribution {
+  text-align: center;
+  font-size: 0.68rem;
+  color: var(--ui-muted);
+  letter-spacing: 0.02em;
+}
+
+.gif-picker-modal {
+  width: min(680px, 95vw);
+  max-height: 90vh;
+  overflow-y: auto;
+  background: #ffffff;
+  color: #111114;
+  border: 1px solid var(--ui-border);
+  border-radius: 22px;
+  padding: 20px;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.22);
+}
+
+.gif-picker-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .gif-browser.is-modal .gif-results-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .gif-bg-quick-btn {
+    opacity: 1;
+    transform: none;
+  }
 }

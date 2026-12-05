@@ -60,6 +60,23 @@ export const api = {
   },
   deleteMedia: (id) => request(`/api/media/${id}`, { method: "DELETE" }),
 
+  // GIPHY & KLIPY GIFs / Stickers
+  gifsStatus: () => request("/api/gifs/status"),
+  searchGifs: ({ q = "", provider = "all", kind = "gifs", page = 1, limit = 20, giphyKey = "", klipyKey = "" } = {}) => {
+    const qs = new URLSearchParams({
+      q,
+      provider,
+      kind,
+      page: String(page),
+      limit: String(limit),
+    });
+    const headers = {};
+    if (giphyKey) headers["X-Giphy-Key"] = giphyKey;
+    if (klipyKey) headers["X-Klipy-Key"] = klipyKey;
+    return request(`/api/gifs/search?${qs.toString()}`, { headers });
+  },
+  resolveGifUrl: (url) => request("/api/gifs/resolve", { method: "POST", body: { url } }),
+
   // Public / Recipient view
   getPublicCalendar: (slug, pin = "") =>
     request(`/api/public/${encodeURIComponent(slug)}`, {

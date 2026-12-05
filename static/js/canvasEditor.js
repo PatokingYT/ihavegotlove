@@ -12,10 +12,10 @@ import {
   getDayTemplates,
   isLightHex,
   uid,
-} from "./themes.js?v=2.4.0";
-import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.4.0";
-import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.4.0";
-import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.4.0";
+} from "./themes.js?v=2.5.0";
+import { VoiceRecorder, wireAudioCard, stopAllCanvasAudio } from "./audioRecorder.js?v=2.5.0";
+import { closeRgbPicker, openRgbPicker } from "./rgbPicker.js?v=2.5.0";
+import { defaultQuizQuestions, renderPuzzleElement, renderQuizElement } from "./interactiveWidgets.js?v=2.5.0";
 import {
   BUTTON_3D_STYLES,
   CHROME_STICKER_PACK,
@@ -24,7 +24,8 @@ import {
   openMiniCardPopup,
   renderButton3DElement,
   renderHeart3DElement,
-} from "./chrome3d.js?v=2.4.0";
+} from "./chrome3d.js?v=2.5.0";
+import { mountGifBrowser, openGifPickerModal } from "./gifPicker.js?v=2.5.0";
 
 export function escapeHtml(str) {
   return String(str ?? "")
@@ -856,6 +857,7 @@ export class DayCanvasEditor {
   renderLeftPanel() {
     const tabs = [
       { id: "elements", icon: "✦", label: "Elementos" },
+      { id: "gifs", icon: "🎞️", label: "GIFs" },
       { id: "uploads", icon: "☁️", label: "Subidos" },
       { id: "templates", icon: "🎨", label: "Plantillas" },
       { id: "stickers", icon: "💖", label: "Stickers" },
@@ -891,6 +893,7 @@ export class DayCanvasEditor {
         <div class="element-add-grid">
           <button type="button" class="add-el-btn" data-add="text"><span class="ic">Aa</span>Texto / Carta</button>
           <button type="button" class="add-el-btn" data-add="image"><span class="ic">📸</span>Foto / Polaroid</button>
+          <button type="button" class="add-el-btn" data-open-gifs="1"><span class="ic">🎞️</span>GIF · GIPHY/KLIPY</button>
           <button type="button" class="add-el-btn" data-add="audio"><span class="ic">🎵</span>Canción / MP3</button>
           <button type="button" class="add-el-btn" data-add="voice"><span class="ic">🎙️</span>Nota de Voz</button>
           <button type="button" class="add-el-btn" data-add="video"><span class="ic">🎬</span>Video</button>
@@ -913,6 +916,38 @@ export class DayCanvasEditor {
       `;
       body.querySelectorAll("[data-add]").forEach((btn) => {
         btn.addEventListener("click", () => this.addElement(btn.dataset.add));
+      });
+      body.querySelector("[data-open-gifs]")?.addEventListener("click", () => {
+        this.leftTab = "gifs";
+        this.renderLeftPanel();
+      });
+    } else if (this.leftTab === "gifs") {
+      mountGifBrowser(body, {
+        compact: true,
+        toast: this.toast,
+        onPick: (gif) => {
+          const aspect = gif.width && gif.height ? gif.width / gif.height : 1.25;
+          const isSticker = gif.kind === "stickers";
+          const targetW = isSticker ? 170 : 230;
+          const targetH = Math.max(100, Math.min(270, Math.round(targetW / Math.max(0.45, Math.min(2.4, aspect)))));
+          this.addElement("image", {
+            src: gif.url,
+            caption: "",
+            frameStyle: isSticker ? "none" : "rounded",
+            w: targetW,
+            h: targetH,
+          });
+          this.toast("GIF añadido al lienzo ✨");
+        },
+        onSetAsBackground: (gif) => {
+          this.canvas.bgType = "image";
+          this.canvas.bgImage = gif.url;
+          this.canvas.bgVideo = "";
+          this.renderBoard();
+          this.renderRightPanel();
+          this.markDirty();
+          this.toast("GIF aplicado como fondo del día ✨");
+        },
       });
     } else if (this.leftTab === "uploads") {
       body.innerHTML = `
@@ -1437,11 +1472,16 @@ export class DayCanvasEditor {
     } else if (el.type === "image") {
       specificHtml = `
         <div class="field">
-          <label>Archivo de Imagen</label>
-          <label class="btn btn-primary btn-sm" style="width:100%; cursor:pointer">
-            📸 Subir foto desde tu PC
-            <input type="file" id="prop-img-upload" accept="image/*" style="display:none" />
-          </label>
+          <label>Imagen o GIF</label>
+          <div style="display:flex; flex-direction:column; gap:6px">
+            <label class="btn btn-primary btn-sm" style="width:100%; cursor:pointer">
+              📸 Subir foto / GIF desde tu PC
+              <input type="file" id="prop-img-upload" accept="image/*,.gif" style="display:none" />
+            </label>
+            <button type="button" class="btn btn-glass btn-sm" id="prop-img-gif-pick" style="width:100%">
+              🎞️ Elegir GIF de GIPHY / KLIPY
+            </button>
+          </div>
         </div>
         <div class="field">
           <label>Estilo de Marco</label>
@@ -1644,9 +1684,12 @@ export class DayCanvasEditor {
           <label>Foto / GIF dentro de la cartita (opcional)</label>
           <div style="display:flex; gap:6px">
             <label class="btn btn-glass btn-sm" style="flex:1; cursor:pointer">
-              📸 Subir foto / GIF
+              📸 Subir
               <input type="file" id="prop-btn3d-img" accept="image/*,.gif" style="display:none" />
             </label>
+            <button type="button" class="btn btn-glass btn-sm" id="prop-btn3d-gif-pick" style="flex:1">
+              🎞️ GIPHY/KLIPY
+            </button>
             ${el.cardImage ? `<button type="button" class="btn btn-danger btn-sm" id="prop-btn3d-img-clear">×</button>` : ""}
           </div>
         </div>
@@ -1712,12 +1755,15 @@ export class DayCanvasEditor {
           <input class="input" id="prop-heart3d-bsign" value="${escapeHtml(el.backSignature || "")}" />
         </div>
         <div class="field">
-          <label>Foto en el reverso (opcional)</label>
+          <label>Foto / GIF en el reverso (opcional)</label>
           <div style="display:flex; gap:6px">
             <label class="btn btn-glass btn-sm" style="flex:1; cursor:pointer">
-              📸 Subir foto
+              📸 Subir
               <input type="file" id="prop-heart3d-bimg" accept="image/*,.gif" style="display:none" />
             </label>
+            <button type="button" class="btn btn-glass btn-sm" id="prop-heart3d-gif-pick" style="flex:1">
+              🎞️ GIPHY/KLIPY
+            </button>
             ${el.backImage ? `<button type="button" class="btn btn-danger btn-sm" id="prop-heart3d-bimg-clear">×</button>` : ""}
           </div>
         </div>
@@ -2236,6 +2282,20 @@ export class DayCanvasEditor {
         this.markDirty();
       }
     });
+    bind("#prop-img-gif-pick", "click", () => {
+      openGifPickerModal({
+        title: "Elegir GIF · GIPHY / KLIPY",
+        toast: this.toast,
+        onSelect: (gif) => {
+          el.src = gif.url;
+          if (gif.kind === "stickers") el.frameStyle = "none";
+          this.renderBoard();
+          this.renderRightPanel();
+          this.markDirty(true);
+          this.toast("GIF aplicado ✨");
+        },
+      });
+    });
     bind("#prop-frame", "change", (e) => {
       el.frameStyle = e.target.value;
       this.renderBoard();
@@ -2547,6 +2607,18 @@ export class DayCanvasEditor {
       this.renderRightPanel();
       this.markDirty(true);
     });
+    bind("#prop-btn3d-gif-pick", "click", () => {
+      openGifPickerModal({
+        title: "GIF para la Cartita 3D",
+        toast: this.toast,
+        onSelect: (gif) => {
+          el.cardImage = gif.url;
+          this.renderRightPanel();
+          this.markDirty(true);
+          this.toast("GIF añadido a la cartita 3D ✨");
+        },
+      });
+    });
 
     // Heart 3D Chrome Card bindings
     bind("#prop-heart3d-flip", "click", () => {
@@ -2586,6 +2658,19 @@ export class DayCanvasEditor {
       this.renderBoard();
       this.renderRightPanel();
       this.markDirty(true);
+    });
+    bind("#prop-heart3d-gif-pick", "click", () => {
+      openGifPickerModal({
+        title: "GIF para el reverso de la Carta 3D",
+        toast: this.toast,
+        onSelect: (gif) => {
+          el.backImage = gif.url;
+          this.renderBoard();
+          this.renderRightPanel();
+          this.markDirty(true);
+          this.toast("GIF añadido al reverso 3D ✨");
+        },
+      });
     });
 
     // Sticker (Chrome SVG & Emoji)
@@ -2652,7 +2737,7 @@ export class DayCanvasEditor {
         </div>
         <div class="field">
           <label>Fondo del día (Imagen, GIF o Video)</label>
-          <div style="display:flex; gap:6px">
+          <div style="display:flex; gap:6px; margin-bottom:6px">
             <label class="btn btn-primary btn-sm" style="flex:1; cursor:pointer">
               🖼️ / 🎬 Subir Imagen, GIF o Video
               <input type="file" id="cv-bg-media" accept="image/*,.gif,video/*" style="display:none" />
@@ -2663,6 +2748,9 @@ export class DayCanvasEditor {
                 : ""
             }
           </div>
+          <button type="button" class="btn btn-glass btn-sm" id="cv-bg-gif-pick" style="width:100%">
+            🎞️ Elegir GIF de GIPHY / KLIPY como fondo
+          </button>
           ${
             c.bgVideo
               ? `<small style="color:#e11d48">✓ Video de fondo activo</small>`
@@ -2697,12 +2785,15 @@ export class DayCanvasEditor {
           <input class="input" id="door-icon" value="${escapeHtml(d.icon || "💌")}" maxlength="6" />
         </div>
         <div class="field">
-          <label>Foto de portada en la puerta (opcional)</label>
+          <label>Foto / GIF de portada en la puerta (opcional)</label>
           <div style="display:flex; gap:6px">
             <label class="btn btn-glass btn-sm" style="flex:1; cursor:pointer">
-              📸 Foto portada
-              <input type="file" id="door-cover-upload" accept="image/*" style="display:none" />
+              📸 Subir
+              <input type="file" id="door-cover-upload" accept="image/*,.gif" style="display:none" />
             </label>
+            <button type="button" class="btn btn-glass btn-sm" id="door-cover-gif-pick" style="flex:1">
+              🎞️ GIPHY/KLIPY
+            </button>
             ${d.coverImage ? `<button type="button" class="btn btn-danger btn-sm" id="door-cover-clear">×</button>` : ""}
           </div>
         </div>
@@ -2803,6 +2894,22 @@ export class DayCanvasEditor {
       this.markDirty();
     });
 
+    this.rightMount.querySelector("#cv-bg-gif-pick")?.addEventListener("click", () => {
+      openGifPickerModal({
+        title: "Elegir GIF de Fondo · GIPHY / KLIPY",
+        toast: this.toast,
+        onSelect: (gif) => {
+          c.bgType = "image";
+          c.bgImage = gif.url;
+          c.bgVideo = "";
+          this.renderBoard();
+          this.renderRightPanel();
+          this.markDirty();
+          this.toast("GIF aplicado como fondo del día ✨");
+        },
+      });
+    });
+
     this.rightMount.querySelector("#cv-pattern")?.addEventListener("change", (e) => {
       c.pattern = e.target.value;
       this.renderBoard();
@@ -2837,6 +2944,18 @@ export class DayCanvasEditor {
       d.coverImage = "";
       this.renderRightPanel();
       this.markDirty();
+    });
+    this.rightMount.querySelector("#door-cover-gif-pick")?.addEventListener("click", () => {
+      openGifPickerModal({
+        title: "GIF para la Puerta del Día",
+        toast: this.toast,
+        onSelect: (gif) => {
+          d.coverImage = gif.url;
+          this.renderRightPanel();
+          this.markDirty();
+          this.toast("GIF aplicado a la portada de la puerta ✨");
+        },
+      });
     });
   }
 }

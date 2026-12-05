@@ -16,7 +16,9 @@ import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import quote, urlparse
 
+import aiohttp
 from aiohttp import web
 
 from crypto_utils import (
@@ -1713,7 +1715,438 @@ async def api_public_interact_day(request: web.Request) -> web.Response:
         conn.close()
 
 
-APP_VERSION = "v2.4.0"
+# ---------------------------------------------------------------------------
+# GIPHY & KLIPY GIF / Sticker Integration
+# ---------------------------------------------------------------------------
+
+CURATED_GIFS = [
+    {"id": "l4pTdcifPZLpDjL1e", "title": "Corazones brillando", "tags": ["amor", "corazones", "love", "hearts", "cute", "san valentin"]},
+    {"id": "M90mJvfWfd5mbUuULX", "title": "Osito mandando amor", "tags": ["amor", "osito", "beso", "cute", "love", "tierno", "corazones"]},
+    {"id": "26BRv0ThflsHCqDrG", "title": "Corazones flotando", "tags": ["corazones", "amor", "rosa", "hearts", "estetica", "brillo"]},
+    {"id": "MDJ9IbxxvDUQM", "title": "Gatito beso tierno", "tags": ["gatito", "beso", "kiss", "cat", "amor", "tierno"]},
+    {"id": "l2QDM9Jnim1YVILXa", "title": "Abrazo tierno", "tags": ["abrazo", "hug", "amor", "cute", "pareja"]},
+    {"id": "LpDmM2wSt6Hm5fKJVa", "title": "Corazón brillante", "tags": ["brillo", "sparkle", "corazon", "estetica", "amor", "chrome"]},
+    {"id": "3o6fJ1BM7R2EBRDnxK", "title": "Nieve navideña", "tags": ["navidad", "nieve", "christmas", "invierno", "fondo", "estetica"]},
+    {"id": "l0MYw0DsFJc0kU0Jq", "title": "Árbol de Navidad", "tags": ["navidad", "arbol", "christmas", "regalo", "luces"]},
+    {"id": "l0MYt5jPR6QX5pnqM", "title": "Regalo sorpresa", "tags": ["regalo", "navidad", "sorpresa", "gift", "fiesta"]},
+    {"id": "vFKqnCdLPNOKc", "title": "Gatito enamorado", "tags": ["gatito", "amor", "cat", "love", "tierno"]},
+    {"id": "G3va31oEEnIkM", "title": "Beso en la mejilla", "tags": ["beso", "kiss", "pareja", "amor", "romance"]},
+    {"id": "od5H3PmEG5EVq", "title": "Abrazo de pareja", "tags": ["pareja", "abrazo", "amor", "hug", "anime", "cute"]},
+    {"id": "3o7aD2saalBwwftBIY", "title": "Brillos rosas estéticos", "tags": ["brillo", "estetica", "rosa", "sparkle", "fondo", "glitter"]},
+    {"id": "U3qYN8S0j3bpK", "title": "Estrellas mágicas", "tags": ["estrellas", "noche", "magia", "brillo", "fondo", "estetica"]},
+    {"id": "26tOZ42Mg6pbTUPHW", "title": "Fuegos artificiales", "tags": ["celebracion", "navidad", "brillo", "magia", "fuegos", "fondo"]},
+]
+
+
+def _curated_gif_items(query: str = "") -> list[Dict[str, Any]]:
+    q = (query or "").strip().lower()
+    items = []
+    for g in CURATED_GIFS:
+        if q:
+            haystack = f"{g['title']} {' '.join(g['tags'])}".lower()
+            tokens = [t for t in q.split() if t]
+            if not any(tok in haystack for tok in tokens):
+                continue
+        gid = g["id"]
+        items.append(
+            {
+                "id": f"curated:{gid}",
+                "provider": "giphy",
+                "title": g["title"],
+                "previewUrl": f"https://media.giphy.com/media/{gid}/200w.gif",
+                "url": f"https://media.giphy.com/media/{gid}/giphy.gif",
+                "width": 320,
+                "height": 240,
+            }
+        )
+    return items
+
+
+async def _fetch_giphy(
+    session: aiohttp.ClientSession,
+    api_key: str,
+    query: str,
+    kind: str,
+    page: int,
+    limit: int,
+) -> tuple[list[Dict[str, Any]], bool, Optional[str]]:
+    endpoint = "search" if query else "trending"
+    media_kind = "stickers" if kind == "stickers" else "gifs"
+    offset = max(0, (page - 1) * limit)
+    params = {
+        "api_key": api_key,
+        "limit": str(limit),
+        "offset": str(offset),
+        "rating": "pg-13",
+    }
+    if query:
+        params["q"] = query
+        params["lang"] = "es"
+    url = f"https://api.giphy.com/v1/{media_kind}/{endpoint}"
+    try:
+        async with session.get(url, params=params) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status != 200:
+                msg = (data.get("meta", {}).get("msg") if isinstance(data, dict) else None) or f"HTTP {resp.status}"
+                return [], False, f"GIPHY: {msg}"
+            raw_items = data.get("data") or []
+            out = []
+            for it in raw_items:
+                imgs = it.get("images") or {}
+                prev_obj = (
+                    imgs.get("fixed_width_downsampled")
+                    or imgs.get("fixed_width_small")
+                    or imgs.get("fixed_width")
+                    or imgs.get("original")
+                    or {}
+                )
+                full_obj = (
+                    imgs.get("downsized_medium")
+                    or imgs.get("fixed_height")
+                    or imgs.get("original")
+                    or prev_obj
+                )
+                prev_url = prev_obj.get("webp") or prev_obj.get("url") or full_obj.get("url")
+                full_url = full_obj.get("url") or full_obj.get("webp") or prev_url
+                if not full_url:
+                    continue
+                try:
+                    w = int(full_obj.get("width") or prev_obj.get("width") or 320)
+                    h = int(full_obj.get("height") or prev_obj.get("height") or 240)
+                except Exception:
+                    w, h = 320, 240
+                out.append(
+                    {
+                        "id": f"giphy:{it.get('id', secrets.token_hex(4))}",
+                        "provider": "giphy",
+                        "title": (it.get("title") or "GIF de GIPHY").strip(),
+                        "previewUrl": prev_url,
+                        "url": full_url,
+                        "width": w,
+                        "height": h,
+                    }
+                )
+            pag = data.get("pagination") or {}
+            total = int(pag.get("total_count") or 0)
+            has_more = (offset + len(out)) < total if total else len(out) >= limit
+            return out, has_more, None
+    except Exception as exc:
+        return [], False, f"GIPHY: {exc}"
+
+
+async def _fetch_klipy(
+    session: aiohttp.ClientSession,
+    api_key: str,
+    query: str,
+    kind: str,
+    page: int,
+    limit: int,
+    customer_id: str,
+) -> tuple[list[Dict[str, Any]], bool, Optional[str]]:
+    endpoint = "search" if query else "trending"
+    media_kind = "stickers" if kind == "stickers" else "gifs"
+    per_page = max(8, min(50, limit))
+    params = {
+        "page": str(max(1, page)),
+        "per_page": str(per_page),
+        "customer_id": customer_id,
+        "content_filter": "medium",
+        "format_filter": "gif,webp",
+    }
+    if query:
+        params["q"] = query
+    url = f"https://api.klipy.com/api/v1/{quote(api_key, safe='')}/{media_kind}/{endpoint}"
+    try:
+        async with session.get(url, params=params) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status != 200:
+                msg = (data.get("message") or data.get("error") if isinstance(data, dict) else None) or f"HTTP {resp.status}"
+                return [], False, f"KLIPY: {msg}"
+            inner = data.get("data") if isinstance(data, dict) else {}
+            if isinstance(inner, dict):
+                raw_items = inner.get("data") or []
+                has_next = bool(inner.get("has_next"))
+            elif isinstance(inner, list):
+                raw_items = inner
+                has_next = len(raw_items) >= per_page
+            else:
+                raw_items = []
+                has_next = False
+            out = []
+            for it in raw_items:
+                fobj = it.get("file") or it.get("files") or {}
+                sm = fobj.get("sm") or fobj.get("xs") or fobj.get("md") or fobj.get("hd") or {}
+                md = fobj.get("md") or fobj.get("hd") or fobj.get("sm") or {}
+                hd = fobj.get("hd") or md or sm
+                prev_node = sm.get("webp") or sm.get("gif") or md.get("webp") or md.get("gif") or {}
+                full_node = md.get("gif") or hd.get("gif") or md.get("webp") or hd.get("webp") or prev_node
+                prev_url = prev_node.get("url") if isinstance(prev_node, dict) else None
+                full_url = full_node.get("url") if isinstance(full_node, dict) else None
+                if not full_url and prev_url:
+                    full_url = prev_url
+                if not full_url:
+                    continue
+                try:
+                    w = int((full_node.get("width") if isinstance(full_node, dict) else 0) or 320)
+                    h = int((full_node.get("height") if isinstance(full_node, dict) else 0) or 240)
+                except Exception:
+                    w, h = 320, 240
+                out.append(
+                    {
+                        "id": f"klipy:{it.get('id') or it.get('slug') or secrets.token_hex(4)}",
+                        "provider": "klipy",
+                        "title": (it.get("title") or "GIF de KLIPY").strip(),
+                        "previewUrl": prev_url or full_url,
+                        "url": full_url,
+                        "width": w,
+                        "height": h,
+                    }
+                )
+            return out, has_next, None
+    except Exception as exc:
+        return [], False, f"KLIPY: {exc}"
+
+
+async def api_gifs_status(request: web.Request) -> web.Response:
+    user = get_current_user(request)
+    if not user:
+        return web.json_response({"error": "No autenticado."}, status=401)
+    return web.json_response(
+        {
+            "giphyConfigured": bool((os.environ.get("GIPHY_API_KEY") or "").strip()),
+            "klipyConfigured": bool((os.environ.get("KLIPY_API_KEY") or "").strip()),
+        }
+    )
+
+
+async def api_gifs_search(request: web.Request) -> web.Response:
+    user = get_current_user(request)
+    if not user:
+        return web.json_response({"error": "No autenticado."}, status=401)
+
+    q = (request.query.get("q") or "").strip()[:120]
+    provider = (request.query.get("provider") or "all").strip().lower()
+    if provider not in ("all", "giphy", "klipy"):
+        provider = "all"
+    kind = (request.query.get("kind") or "gifs").strip().lower()
+    if kind not in ("gifs", "stickers"):
+        kind = "gifs"
+    try:
+        page = max(1, min(50, int(request.query.get("page") or "1")))
+    except ValueError:
+        page = 1
+    try:
+        limit = max(8, min(36, int(request.query.get("limit") or "20")))
+    except ValueError:
+        limit = 20
+
+    giphy_key = (request.headers.get("X-Giphy-Key") or os.environ.get("GIPHY_API_KEY") or "").strip()
+    klipy_key = (request.headers.get("X-Klipy-Key") or os.environ.get("KLIPY_API_KEY") or "").strip()
+    want_giphy = provider in ("all", "giphy") and bool(giphy_key)
+    want_klipy = provider in ("all", "klipy") and bool(klipy_key)
+
+    if not want_giphy and not want_klipy:
+        curated = _curated_gif_items(q)
+        return web.json_response(
+            {
+                "items": curated if page == 1 else [],
+                "mode": "curated",
+                "hasMore": False,
+                "giphyReady": bool(giphy_key),
+                "klipyReady": bool(klipy_key),
+                "warnings": [],
+            }
+        )
+
+    timeout = aiohttp.ClientTimeout(total=10)
+    customer_id = f"ihgl_u{user['id']}"
+    sub_limit = max(8, limit // 2) if (want_giphy and want_klipy) else limit
+
+    async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "ihavegotlove/2.5"}) as session:
+        tasks = []
+        labels = []
+        if want_klipy:
+            tasks.append(_fetch_klipy(session, klipy_key, q, kind, page, sub_limit, customer_id))
+            labels.append("klipy")
+        if want_giphy:
+            tasks.append(_fetch_giphy(session, giphy_key, q, kind, page, sub_limit))
+            labels.append("giphy")
+        results = await asyncio.gather(*tasks)
+
+    buckets: list[list[Dict[str, Any]]] = []
+    warnings: list[str] = []
+    has_more = False
+    for (items, more, err) in results:
+        if err:
+            warnings.append(err)
+        if items:
+            buckets.append(items)
+        if more:
+            has_more = True
+
+    # Interleave KLIPY & GIPHY items smoothly when both are active
+    merged: list[Dict[str, Any]] = []
+    if len(buckets) == 2:
+        max_len = max(len(buckets[0]), len(buckets[1]))
+        for i in range(max_len):
+            if i < len(buckets[0]):
+                merged.append(buckets[0][i])
+            if i < len(buckets[1]):
+                merged.append(buckets[1][i])
+    elif len(buckets) == 1:
+        merged = buckets[0]
+
+    return web.json_response(
+        {
+            "items": merged,
+            "mode": "live",
+            "hasMore": has_more,
+            "giphyReady": bool(giphy_key),
+            "klipyReady": bool(klipy_key),
+            "warnings": warnings,
+        }
+    )
+
+
+_ALLOWED_GIF_HOSTS = {
+    "giphy.com",
+    "www.giphy.com",
+    "gph.is",
+    "i.giphy.com",
+    "media.giphy.com",
+    "media0.giphy.com",
+    "media1.giphy.com",
+    "media2.giphy.com",
+    "media3.giphy.com",
+    "media4.giphy.com",
+    "klipy.com",
+    "www.klipy.com",
+    "static.klipy.com",
+    "assets.klipy.com",
+    "media.klipy.com",
+    "cdn.klipy.com",
+    "tenor.com",
+    "media.tenor.com",
+    "c.tenor.com",
+}
+
+
+async def api_gifs_resolve(request: web.Request) -> web.Response:
+    user = get_current_user(request)
+    if not user:
+        return web.json_response({"error": "No autenticado."}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "JSON inválido."}, status=400)
+
+    raw_url = (body.get("url") or "").strip()
+    if not raw_url:
+        return web.json_response({"error": "Pega un link de GIPHY, KLIPY o un archivo .gif."}, status=400)
+
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        return web.json_response({"error": "El enlace debe empezar por https://"}, status=400)
+
+    host = (parsed.hostname or "").lower()
+    path_lower = (parsed.path or "").lower()
+
+    # 1. Direct media image URL (.gif / .webp / .png / .jpg) from any HTTPS host
+    if any(path_lower.endswith(ext) for ext in (".gif", ".webp", ".png", ".jpg", ".jpeg", ".avif")):
+        provider = "klipy" if "klipy" in host else ("giphy" if "giphy" in host else "url")
+        return web.json_response(
+            {
+                "url": raw_url,
+                "previewUrl": raw_url,
+                "title": "GIF enlazado",
+                "provider": provider,
+            }
+        )
+
+    # 2. GIPHY page URL -> extract ID or use official GIPHY oEmbed
+    if host in ("giphy.com", "www.giphy.com", "gph.is"):
+        timeout = aiohttp.ClientTimeout(total=8)
+        async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "ihavegotlove/2.5"}) as session:
+            try:
+                async with session.get(
+                    "https://giphy.com/services/oembed", params={"url": raw_url}
+                ) as resp:
+                    if resp.status == 200:
+                        oe = await resp.json(content_type=None)
+                        gif_url = oe.get("url") or oe.get("image")
+                        if gif_url:
+                            return web.json_response(
+                                {
+                                    "url": gif_url,
+                                    "previewUrl": gif_url,
+                                    "title": oe.get("title") or "GIF de GIPHY",
+                                    "provider": "giphy",
+                                }
+                            )
+            except Exception:
+                pass
+        # Fallback regex for /gifs/slug-<ID> or /stickers/slug-<ID> or /embed/<ID>
+        m = re.search(r"(?:gifs|stickers|media|embed)/(?:[a-zA-Z0-9-]+-)?([a-zA-Z0-9]+)(?:[/?#]|$)", parsed.path)
+        if m:
+            gid = m.group(1)
+            return web.json_response(
+                {
+                    "url": f"https://media.giphy.com/media/{gid}/giphy.gif",
+                    "previewUrl": f"https://media.giphy.com/media/{gid}/200w.gif",
+                    "title": "GIF de GIPHY",
+                    "provider": "giphy",
+                }
+            )
+        return web.json_response({"error": "No se pudo leer ese link de GIPHY. Copia el enlace directo del GIF."}, status=400)
+
+    # 3. KLIPY page URL -> read OpenGraph og:image metadata safely
+    if host in ("klipy.com", "www.klipy.com"):
+        timeout = aiohttp.ClientTimeout(total=8)
+        async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "ihavegotlove/2.5"}) as session:
+            try:
+                async with session.get(raw_url) as resp:
+                    if resp.status == 200:
+                        html_txt = (await resp.text(errors="ignore"))[:120000]
+                        og_m = re.search(
+                            r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\'](https://[^"\']+)["\']',
+                            html_txt,
+                            re.IGNORECASE,
+                        )
+                        if not og_m:
+                            og_m = re.search(
+                                r'<meta[^>]+content=["\'](https://[^"\']+\.(?:gif|webp)[^"\']*)["\']',
+                                html_txt,
+                                re.IGNORECASE,
+                            )
+                        if og_m:
+                            img_url = og_m.group(1)
+                            return web.json_response(
+                                {
+                                    "url": img_url,
+                                    "previewUrl": img_url,
+                                    "title": "GIF de KLIPY",
+                                    "provider": "klipy",
+                                }
+                            )
+            except Exception:
+                pass
+        return web.json_response(
+            {"error": "No se pudo extraer el GIF de esa página de KLIPY. Haz clic derecho → 'Copiar dirección de imagen' o conecta tu API Key de KLIPY."},
+            status=400,
+        )
+
+    if host not in _ALLOWED_GIF_HOSTS:
+        return web.json_response(
+            {"error": "Pega un link directo (.gif / .webp) o un enlace de GIPHY o KLIPY."},
+            status=400,
+        )
+
+    return web.json_response(
+        {"url": raw_url, "previewUrl": raw_url, "title": "GIF", "provider": "url"}
+    )
+
+
+APP_VERSION = "v2.5.0"
 
 async def api_health(request: web.Request) -> web.Response:
     return web.json_response(
@@ -1797,6 +2230,11 @@ def create_app() -> web.Application:
     app.router.add_get("/api/media", api_list_media)
     app.router.add_delete("/api/media/{id}", api_delete_media)
     app.router.add_get("/uploads/{filename}", serve_upload)
+
+    # GIPHY & KLIPY GIFs / Stickers
+    app.router.add_get("/api/gifs/status", api_gifs_status)
+    app.router.add_get("/api/gifs/search", api_gifs_search)
+    app.router.add_post("/api/gifs/resolve", api_gifs_resolve)
 
     # Public / Recipient view
     app.router.add_get("/api/public/{slug}", api_public_calendar)
